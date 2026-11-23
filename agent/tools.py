@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 from agent import prompts, stages
 
 log = logging.getLogger("tools")
 
-ASSESSMENTS: list[str] = ["문제있음", "부적절", "문제없음"]
+ASSESSMENTS: list[str] = ["문제있음", "부적절", "문제없음", "재질문"]
 SEVERITIES: list[str] = ["low", "medium", "high"]
 STAGE_VALUES: list[str] = [s.value for s in stages.StageType]
 
@@ -138,8 +139,11 @@ def build_tools() -> list[dict]:
                         "type": "string", "enum": ASSESSMENTS,
                         "description": "어르신 답변의 '내용'에 우려할 만한 문제/증상이 있는지에 대한 판정. "
                                     "'문제있음': 답변 내용 자체에서 우울/불안/통증/수면장애/인지저하 등 우려되는 증상이나 부정적 신호가 감지됨. "
-                                    "'부적절': 답변이 질문과 동떨어지거나 이해를 못한 것처럼 보이는 동문서답. "
-                                    "'문제없음': 답변 내용에 우려할 만한 게 특별히 없음. ",
+                                    "'부적절': 질문을 들은 뒤에 한 답변이 질문과 동떨어지거나 이해를 못한 것처럼 보이는 동문서답. "
+                                    "'문제없음': 답변 내용에 우려할 만한 게 특별히 없음. "
+                                    "'재질문': 어르신이 질문 자체를 제대로 못 들었다는 말만 한 경우(예: '잘 안 들려요', "
+                                    "'뭐라고요?', '다시 말해줘요', '소리가 끊겨요'). 통화 음질 문제일 수 있는 말이라 "
+                                    "답변이 아니므로, 부적절(동문서답)이나 인지 저하로 판정하지 말고 반드시 이 값을 쓰십시오. ",
                     },
                     "reason": {
                         "type": "string",
@@ -161,7 +165,9 @@ def build_tools() -> list[dict]:
                                     "description": "불편 표현/요청(배고픔, 심심함, 외로움 등)이나 인지 저하 "
                                                 "신호(예: 앞뒤가 안 맞는 이야기, 본인이나 주변 관계, 기존 근황/취미에서의 "
                                                 "기억력 의심, 질문과 전혀 무관한 단어·문장으로 답함) 등 감지된 내용에 "
-                                                "대한 짧은 설명.",
+                                                "대한 짧은 설명. 단, '잘 안 들려요/뭐라고요?/다시 말해줘요'처럼 "
+                                                "질문을 못 들었다는 말은 통화 음질 문제일 수 있으므로 인지 저하 신호가 "
+                                                "아닙니다 — 이런 말을 근거로 cognitive를 신고하지 마십시오.",
                                 },
                                 "category": {
                                     "type": "string", "enum": stages.DISCOMFORT_CATEGORY_VALUES,
@@ -657,14 +663,80 @@ def _category_had_confirmed_problem(state: dict, stage_state: stages.StageState)
     )
 
 
+# --------------------------------------------------------------------------
+# 통화 음질 문제("잘 안 들려요") 처리 — 질문을 못 들었다는 말은 답변이 아니다. 실제 테스트에서
+# 모델이 이걸 동문서답(부적절)으로 판정해 스테이지를 실패 처리하거나, 심지어 discomfort_flags에
+# cognitive("인지 저하 가능성")로 신고해 인지기능 스테이지가 스폰되고 보호자 요약에까지 실린
+# 사례가 있었다. 스키마 설명(재질문)만으로는 모델이 매번 지키지 않으므로 서버에서도 한 번 더 거른다.
+# --------------------------------------------------------------------------
+
+_HEARING_ISSUE_RE = re.compile(
+    # 들려/들리/들린/들립/들릴은 서로 다른 음절이라 "안\s*들리"로는 "안 들린다"가 안 잡힌다 — 문자 클래스로 묶는다.
+    r"(안\s*들[려리린립릴]|못\s*들|들[리려]지\s*않|들리질\s*않|소리가\s*(작|끊|안\s*나)|끊겨|끊기|"
+    r"다시\s*(말|얘기|한\s*번|여쭤)|뭐라고|통화\s*(상태|음질)|음질|잡음|지직)"
+)
+
+
+def _mentions_hearing_issue(text: str | None) -> bool:
+    return bool(text) and bool(_HEARING_ISSUE_RE.search(text))
+
+
+def _is_hearing_issue(assessment: str | None, reason: str | None) -> bool:
+    # * 모델이 재질문을 쓰지 않고 "부적절 + reason='잘 안 들린다고 하심'"으로 보내는 경우도 같이 잡는다.
+    return assessment == "재질문" or (assessment == "부적절" and _mentions_hearing_issue(reason))
+
+
+def _drop_hearing_based_cognitive_flags(discomfort_flags: list[dict] | None) -> list[dict]:
+    # * "잘 안 들린다"를 근거로 한 cognitive 신고만 버린다 — 같은 답변에 실린 다른 카테고리 신호
+    # * (예: "귀가 어두워서" -> health)는 진짜 우려일 수 있으니 그대로 둔다.
+    kept = []
+    for flag in discomfort_flags or []:
+        if flag.get("category") == stages.StageType.COGNITIVE.value and _mentions_hearing_issue(flag.get("signal")):
+            log.info("[hearing] dropped cognitive flag based on hearing complaint: %r", flag.get("signal"))
+            continue
+        kept.append(flag)
+    return kept
+
+
+def _repeat_question_response(state: dict, buffer: stages.CallStageBuffer) -> dict:
+    # * 스테이지 level/priority, 문항 fail_count, logic_data/item_judgments를 전혀 건드리지 않고
+    # * 방금 한 말을 다시 하게만 한다 — 다음 check_in은 같은 질문에 대한 진짜 답변을 판정한다.
+    buffer.hearing_retry_count += 1
+    last_utterance = state.get("_last_agent_utterance")
+    current_q = buffer.current().current_question if buffer.turn_count > 0 else None
+    if last_utterance:
+        target = f"방금 하신 말씀(\"{last_utterance}\")의 핵심 질문"
+    elif current_q is not None:
+        target = f"방금 드린 질문(\"{current_q.text}\")"
+    else:
+        target = "방금 하신 말씀"
+    next_step = (
+        "어르신이 방금 말씀을 잘 못 들으셨습니다 — 답변이 아니라 통화 음질 문제일 수 있으니 판정하지 "
+        "마세요. '제 목소리가 잘 안 들리셨나 봐요'처럼 짧게 양해만 구하고, 청력이나 건강 문제로 몰아가거나 "
+        f"'언제부터 그러셨어요?'처럼 캐묻지 마세요. 그런 다음 {target}만 더 짧고 또박또박, 천천히 다시 "
+        "여쭤보세요 — 새로운 질문이나 화제 전환을 덧붙이지 마세요. 어르신이 답하시면 같은 stage로 "
+        "check_in을 다시 호출해 그 답변을 판정하세요."
+    )
+    if buffer.hearing_retry_count >= 3:
+        next_step += (
+            " 같은 말씀을 여러 번 못 들으셨으니, 이번에는 전화 연결 상태가 좋지 않은 것 같다고 부드럽게 "
+            "말씀드린 뒤 다시 한 번만 여쭤보세요."
+        )
+    return {
+        "ok": True, "action": "repeat_question",
+        "stage_type": buffer.active_stage.value if buffer.turn_count > 0 else None,
+        "next_step": next_step,
+    }
+
+
 def _spawn_discomfort_flags(
     state: dict, buffer: stages.CallStageBuffer, stage_state: stages.StageState,
     discomfort_flags: list[dict] | None, assessed_stage: stages.StageType | None,
 ) -> None:
     # * discomfort_flags 배열을 순회하며 각 신호를 해당 스테이지에 스폰한다 — assessment 값과 무관하게
-    # * 항상 평가. signal/severity가 진짜인지는 모델의 판단을 그대로 신뢰한다 — 서버는 별도로
-    # * 재검증하지 않는다.
-    for flag in discomfort_flags or []:
+    # * 항상 평가. signal/severity가 진짜인지는 모델의 판단을 그대로 신뢰한다 — 단, "잘 안 들려요"
+    # * 같은 음질 문제를 근거로 한 cognitive 신고만은 서버가 거른다(_drop_hearing_based_cognitive_flags).
+    for flag in _drop_hearing_based_cognitive_flags(discomfort_flags):
         signal = flag.get("signal")
         category = flag.get("category")
         severity = flag.get("severity")
@@ -704,6 +776,21 @@ def check_in(
     discomfort_flags: list[dict] | None = None,
 ) -> str:
     buffer: stages.CallStageBuffer = state["_stage_buffer"]
+
+    # * "잘 안 들려요"류 — 답변이 아니므로 판정/상태 전이/대기 플래그(probe·도움처 제안 등) 소비를
+    # * 전부 건너뛰고 방금 한 말을 다시 하게 한다. 인사 직후(turn_count==0)여도 마찬가지 — 그러면
+    # * 다음 check_in이 그대로 부트스트랩된다. 같은 답변에 실린 다른 카테고리 신호만 반영한다.
+    if _is_hearing_issue(assessment, reason):
+        log.info("[hearing] repeat requested (assessment=%s, reason=%r) — no judgment recorded", assessment, reason)
+        if buffer.turn_count > 0:
+            try:
+                reported = stages.StageType(stage)
+            except (ValueError, TypeError):
+                reported = None
+            assessed = reported if reported == buffer.active_stage else None
+            _spawn_discomfort_flags(state, buffer, buffer.current(), discomfort_flags, assessed)
+        return json.dumps(_repeat_question_response(state, buffer), ensure_ascii=False)
+    buffer.hearing_retry_count = 0
 
     if buffer.turn_count == 0:
         synthesized_flags = list(discomfort_flags or [])

@@ -1,0 +1,206 @@
+INFO:     Started server process [34804]
+INFO:     Waiting for application startup.
+2026-11-24 00:29:17,003 INFO watching C:\Users\k\Desktop\hyope-voice-agent\runtime\call_results\outbox.jsonl (Ctrl-C to stop)
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8765 (Press CTRL+C to quit)
+INFO:     127.0.0.1:56698 - "WebSocket /ws/browser?model=gemini-3.1-flash-live-preview" [accepted]
+INFO:     connection open
+2026-11-24 00:29:18,386 INFO call started: session-449d3778 (model=gemini-3.1-flash-live-preview)
+INFO:     127.0.0.1:56699 - "WebSocket /ws/browser?model=gemini-3.1-flash-live-preview" [accepted]
+INFO:     connection open
+2026-11-24 00:29:18,416 INFO call started: session-63e62778 (model=gemini-3.1-flash-live-preview)
+INFO:     127.0.0.1:56702 - "WebSocket /ws/browser?model=gemini-3.1-flash-live-preview" [accepted]
+INFO:     connection open
+2026-11-24 00:29:18,432 INFO call started: session-b400c470 (model=gemini-3.1-flash-live-preview)
+2026-11-24 00:29:19,263 INFO tool call: start_call({})
+2026-11-24 00:29:19,263 INFO [session-449d3778] gemini tool call: start_call({})
+2026-11-24 00:29:19,410 INFO tool call: start_call({})
+2026-11-24 00:29:19,411 INFO [session-63e62778] gemini tool call: start_call({})
+2026-11-24 00:29:19,533 INFO tool call: start_call({})
+2026-11-24 00:29:19,533 INFO [session-b400c470] gemini tool call: start_call({})
+2026-11-24 00:29:19,957 INFO [session-449d3778] 툴 호출 -> LLM 답변 생성: 693 ms
+2026-11-24 00:29:20,277 INFO [session-63e62778] 툴 호출 -> LLM 답변 생성: 866 ms
+2026-11-24 00:29:20,331 INFO [session-b400c470] 툴 호출 -> LLM 답변 생성: 798 ms
+2026-11-24 00:29:23,644 INFO [session-449d3778] gemini: 안녕하세요, 어르신. 건강하게 잘 지내셨어요?
+2026-11-24 00:29:26,118 INFO [session-63e62778] gemini: 어르신, 안녕하세요! 건강하게 잘 지내셨어요? 걱정돼서 전화드렸어요.
+2026-11-24 00:29:26,527 INFO [session-b400c470] gemini: 어르신, 안녕하세요! 저는 건강관리 에이전트예요. 그동안 건강하게 잘 지내셨어요?
+2026-11-24 00:29:29,449 INFO [session-449d3778] 음성 들어감 -> 툴 선정(check_in): 0 ms
+2026-11-24 00:29:29,449 INFO tool call: check_in({"assessment": "문제없음", "reason": "어르신이 잘 지냈다고 답변함."})
+2026-11-24 00:29:29,450 INFO [stage] picked event (level=try, priority=5, severity=None, turn=1)
+2026-11-24 00:29:29,450 INFO [question] selected: {"id": "event_1", "text": "최근에 '손주 결혼식' 하셨다고 들었는데, 어떠셨어요?", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": null, "severity": "high", "is_entry": false, "improvise": false, "tags": []}
+2026-11-24 00:29:29,450 INFO [session-449d3778] gemini tool call: check_in({'assessment': '문제없음', 'reason': '어르신이 잘 지냈다고 답변함.'})
+2026-11-24 00:29:30,057 INFO [session-449d3778] 툴 호출 -> LLM 답변 생성: 607 ms
+2026-11-24 00:29:31,648 INFO [session-63e62778] 음성 들어감 -> 툴 선정(check_in): 2 ms
+2026-11-24 00:29:31,648 INFO tool call: check_in({"stage": "event", "assessment": "문제없음", "reason": "어르신이 잘 지냈다고 답변함."})
+2026-11-24 00:29:31,648 INFO [stage] picked event (level=try, priority=5, severity=None, turn=1)
+2026-11-24 00:29:31,648 INFO [question] selected: {"id": "event_1", "text": "최근에 '손주 결혼식' 하셨다고 들었는데, 어떠셨어요?", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": null, "severity": "high", "is_entry": false, "improvise": false, "tags": []}
+2026-11-24 00:29:31,649 INFO [session-63e62778] gemini tool call: check_in({'stage': 'event', 'assessment': '문제없음', 'reason': '어르신이 잘 지냈다고 답변함.'})
+2026-11-24 00:29:32,276 INFO [session-b400c470] 음성 들어감 -> 툴 선정(check_in): 1 ms
+2026-11-24 00:29:32,277 INFO tool call: check_in({"assessment": "문제없음", "stage": "event", "reason": "어르신께서 건강하게 잘 지내셨다고 하심."})
+2026-11-24 00:29:32,277 INFO [stage] picked event (level=try, priority=5, severity=None, turn=1)
+2026-11-24 00:29:32,277 INFO [question] selected: {"id": "event_1", "text": "최근에 '손주 결혼식' 하셨다고 들었는데, 어떠셨어요?", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": null, "severity": "high", "is_entry": false, "improvise": false, "tags": []}
+2026-11-24 00:29:32,277 INFO [session-b400c470] gemini tool call: check_in({'assessment': '문제없음', 'stage': 'event', 'reason': '어르신께서 건강하게 잘 지내셨다고 하심.'})
+2026-11-24 00:29:32,477 INFO [session-63e62778] 툴 호출 -> LLM 답변 생성: 828 ms
+2026-11-24 00:29:33,132 INFO [session-b400c470] 툴 호출 -> LLM 답변 생성: 854 ms
+2026-11-24 00:29:36,137 INFO [session-449d3778] 어르신: 네. 잘 지냈어요.
+2026-11-24 00:29:36,137 INFO [session-449d3778] gemini: 다행이에요. 어르신, 최근에 손주 결혼식 하셨다고 들었는데, 어떠셨어요?
+2026-11-24 00:29:38,541 INFO [session-63e62778] 어르신: 네. 잘 지냈어요.
+2026-11-24 00:29:38,542 INFO [session-63e62778] gemini: 다행이에요. 어르신, 최근에 손주 결혼식 하셨다고 들었는데, 어떠셨어요?
+2026-11-24 00:29:42,040 INFO [session-b400c470] 어르신: 네. 잘 지냈어요.
+2026-11-24 00:29:42,040 INFO [session-b400c470] gemini: 다행이에요. 어르신, 최근에 손주 결혼식 하셨다고 들었는데, 어떠셨어요? 좋은 소식 듣고 궁금해서 여쭤봐요.
+2026-11-24 00:29:44,572 INFO [session-449d3778] 음성 들어감 -> 툴 선정(check_in): 0 ms
+2026-11-24 00:29:44,572 INFO tool call: check_in({"reason": "손주 결혼식에 다녀와서 좋았다고 하심.", "stage": "event", "assessment": "문제없음"})
+2026-11-24 00:29:44,572 INFO [stage] event: try(5) -> completed(-1) [assessment=문제없음, question=event_1]
+2026-11-24 00:29:44,573 INFO [stage] picked interest (level=try, priority=4, severity=None, turn=2)
+2026-11-24 00:29:44,573 INFO [question] selected: {"id": "hobby_1", "text": "평소 즐겨하시던 '등산', 요즘도 하고 계세요?", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": null, "severity": "high", "is_entry": false, "improvise": false, "tags": []}
+2026-11-24 00:29:44,573 INFO [session-449d3778] gemini tool call: check_in({'reason': '손주 결혼식에 다녀와서 좋았다고 하심.', 'stage': 'event', 'assessment': '문제없음'})
+2026-11-24 00:29:45,257 INFO [session-449d3778] 툴 호출 -> LLM 답변 생성: 684 ms
+2026-11-24 00:29:46,878 INFO [session-63e62778] 음성 들어감 -> 툴 선정(check_in): 2 ms
+2026-11-24 00:29:46,879 INFO tool call: check_in({"reason": "결혼식에 잘 다녀왔고 좋았다고 답변함.", "stage": "event", "assessment": "문제없음"})
+2026-11-24 00:29:46,879 INFO [stage] event: try(5) -> completed(-1) [assessment=문제없음, question=event_1]
+2026-11-24 00:29:46,879 INFO [stage] picked interest (level=try, priority=4, severity=None, turn=2)
+2026-11-24 00:29:46,879 INFO [question] selected: {"id": "hobby_1", "text": "평소 즐겨하시던 '등산', 요즘도 하고 계세요?", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": null, "severity": "high", "is_entry": false, "improvise": false, "tags": []}
+2026-11-24 00:29:46,879 INFO [session-63e62778] gemini tool call: check_in({'reason': '결혼식에 잘 다녀왔고 좋았다고 답변함.', 'stage': 'event', 'assessment': '문제없음'})
+2026-11-24 00:29:47,796 INFO [session-63e62778] 툴 호출 -> LLM 답변 생성: 916 ms
+2026-11-24 00:29:48,048 INFO [session-b400c470] 음성 들어감 -> 툴 선정(check_in): 3 ms
+2026-11-24 00:29:48,049 INFO tool call: check_in({"assessment": "재질문", "reason": "어르신께서 질문을 잘 듣지 못하셨다고 함.", "stage": "event"})
+2026-11-24 00:29:48,049 INFO [hearing] repeat requested (assessment=재질문, reason='어르신께서 질문을 잘 듣지 못하셨다고 함.') — no judgment recorded
+2026-11-24 00:29:48,049 INFO [session-b400c470] gemini tool call: check_in({'assessment': '재질문', 'reason': '어르신께서 질문을 잘 듣지 못하셨다고 함.', 'stage': 'event'})
+2026-11-24 00:29:48,855 INFO [session-b400c470] 툴 호출 -> LLM 답변 생성: 805 ms
+2026-11-24 00:29:52,541 INFO [session-449d3778] 어르신: 네. 결혼식 잘 다녀왔어요. 아주 좋았어요.
+2026-11-24 00:29:52,541 INFO [session-449d3778] gemini: 그러셨구나, 정말 기쁘셨겠어요! 어르신, 평소 즐겨하시던 등산, 요즘도 하고 계세요?
+2026-11-24 00:29:53,889 INFO [session-63e62778] 어르신: 네. 결혼식 잘 다녀왔어요. 아주 좋았어요.
+2026-11-24 00:29:53,890 INFO [session-63e62778] gemini: 그러셨구나, 정말 보기 좋네요! 평소 즐겨하시던 등산, 요즘도 하고 계세요?
+2026-11-24 00:29:58,470 INFO [session-b400c470] 어르신: 네? 잘 안 들려요.
+2026-11-24 00:29:58,470 INFO [session-b400c470] gemini: 아이고, 제 목소리가 잘 안 들리셨나 봐요. 최근에 손주 결혼식 하셨다고 들었는데, 어떠셨는지 궁금해서요. 다시 말씀드렸어요.
+2026-11-24 00:29:59,467 INFO [session-449d3778] 음성 들어감 -> 툴 선정(check_in): 3 ms
+2026-11-24 00:29:59,468 INFO tool call: check_in({"assessment": "문제없음", "stage": "interest", "reason": "주말마다 등산을 하고 계심."})
+2026-11-24 00:29:59,468 INFO [stage] interest: try(4) -> completed(-1) [assessment=문제없음, question=hobby_1]
+2026-11-24 00:29:59,468 INFO [stage] picked health (level=try, priority=3, severity=None, turn=3)
+2026-11-24 00:29:59,468 INFO [question] selected: {"id": "health_entry", "text": "전반적인 컨디션을 확인하기 위한 질문을 가볍게 던지세요. ", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": "어르신이 본인의 몸 컨디션(예: 건강, 수면 등)에 대한 답변을 하도록 유도하세요. ", "severity": null, "is_entry": true, "improvise": true, "tags": []}
+2026-11-24 00:29:59,468 INFO [session-449d3778] gemini tool call: check_in({'assessment': '문제없음', 'stage': 'interest', 'reason': '주말마다 등산을 하고 계심.'})
+2026-11-24 00:30:00,147 INFO [session-449d3778] 툴 호출 -> LLM 답변 생성: 678 ms
+2026-11-24 00:30:00,746 INFO [session-63e62778] 음성 들어감 -> 툴 선정(check_in): 1 ms
+2026-11-24 00:30:00,746 INFO tool call: check_in({"stage": "interest", "reason": "주말마다 산에 다닌다고 답변함.", "assessment": "문제없음"})
+2026-11-24 00:30:00,746 INFO [stage] interest: try(4) -> completed(-1) [assessment=문제없음, question=hobby_1]
+2026-11-24 00:30:00,746 INFO [stage] picked health (level=try, priority=3, severity=None, turn=3)
+2026-11-24 00:30:00,746 INFO [question] selected: {"id": "health_entry", "text": "전반적인 컨디션을 확인하기 위한 질문을 가볍게 던지세요. ", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": "어르신이 본인의 몸 컨디션(예: 건강, 수면 등)에 대한 답변을 하도록 유도하세요. ", "severity": null, "is_entry": true, "improvise": true, "tags": []}
+2026-11-24 00:30:00,746 INFO [session-63e62778] gemini tool call: check_in({'stage': 'interest', 'reason': '주말마다 산에 다닌다고 답변함.', 'assessment': '문제없음'})
+2026-11-24 00:30:01,661 INFO [session-63e62778] 툴 호출 -> LLM 답변 생성: 914 ms
+2026-11-24 00:30:05,816 INFO [session-b400c470] 음성 들어감 -> 툴 선정(check_in): 4 ms
+2026-11-24 00:30:05,817 INFO tool call: check_in({"stage": "event", "discomfort_flags": [{"signal": "새 질문에 동문서답하며 되려 건강을 물어봄. 인지 저하 의심.", "category": "cognitive", "severity": "low"}], "assessment": "부적절", "reason": "손주 결혼식 질문에 본인 건강이 괜찮다고 답하심."})
+2026-11-24 00:30:05,817 INFO [stage] cognitive spawned as try(priority=1, severity=low) via discomfort from event (signal='새 질문에 동문서답하며 되려 건강을 물어봄. 인지 저하 의심.')
+2026-11-24 00:30:05,817 INFO [stage] event: try(5) -> failed(0) [assessment=부적절, question=event_1]
+2026-11-24 00:30:05,817 INFO [stage] picked cognitive (level=try, priority=1, severity=low, turn=2)
+2026-11-24 00:30:05,817 INFO [session-b400c470] gemini tool call: check_in({'stage': 'event', 'discomfort_flags': [{'signal': '새 질문에 동문서답하며 되려 건강을 물어봄. 인지 저하 의심.', 'category': 'cognitive', 'severity': 'low'}], 'assessment': '부적절', 'reason': '손주 결혼식 질문에 본인 건강이 괜찮다고 답하심.'})
+2026-11-24 00:30:06,684 INFO [session-b400c470] 툴 호출 -> LLM 답변 생성: 866 ms
+2026-11-24 00:30:07,411 INFO [session-63e62778] 어르신: 네. 요즘도 주말마다 산에 다녀요.
+2026-11-24 00:30:07,411 INFO [session-63e62778] gemini: 꾸준히 다니시는 게 대단하세요! 요즘 다른 곳 불편한 데 없이 몸은 좀 어떠세요?
+2026-11-24 00:30:07,801 INFO [session-449d3778] 어르신: 요즘도 주말마다 산에 다녀요.
+2026-11-24 00:30:07,802 INFO [session-449d3778] gemini: 꾸준히 다니시는 모습 정말 보기 좋아요! 그럼 요즘 건강은 어떠세요? 어디 아프신 데 없이 괜찮으신가요?
+2026-11-24 00:30:13,845 INFO [session-449d3778] 음성 들어감 -> 툴 선정(check_in): 1 ms
+2026-11-24 00:30:13,845 INFO tool call: check_in({"reason": "어르신이 질문을 잘 듣지 못함.", "stage": "health", "assessment": "재질문"})
+2026-11-24 00:30:13,845 INFO [hearing] repeat requested (assessment=재질문, reason='어르신이 질문을 잘 듣지 못함.') — no judgment recorded
+2026-11-24 00:30:13,845 INFO [session-449d3778] gemini tool call: check_in({'reason': '어르신이 질문을 잘 듣지 못함.', 'stage': 'health', 'assessment': '재질문'})
+2026-11-24 00:30:14,502 INFO [session-449d3778] 툴 호출 -> LLM 답변 생성: 656 ms
+2026-11-24 00:30:15,226 INFO [session-63e62778] 음성 들어감 -> 툴 선정(check_in): 0 ms
+2026-11-24 00:30:15,226 INFO tool call: check_in({"reason": "소리가 끊겨서 잘 안 들린다고 하심.", "assessment": "재질문", "stage": "health"})
+2026-11-24 00:30:15,226 INFO [hearing] repeat requested (assessment=재질문, reason='소리가 끊겨서 잘 안 들린다고 하심.') — no judgment recorded
+2026-11-24 00:30:15,226 INFO [session-63e62778] gemini tool call: check_in({'reason': '소리가 끊겨서 잘 안 들린다고 하심.', 'assessment': '재질문', 'stage': 'health'})
+2026-11-24 00:30:16,080 INFO [session-63e62778] 툴 호출 -> LLM 답변 생성: 853 ms
+2026-11-24 00:30:17,509 INFO [session-b400c470] 어르신: 아, 이제 들려요. 몸은 괜찮아요?
+2026-11-24 00:30:17,510 INFO [session-b400c470] gemini: 아이고, 제 건강을 걱정해주시고 감사해요. 혹시 최근에 기억력이 좀 깜빡깜빡한다거나, 다른 사람 말을 다른 내용으로 잘못 듣는 일이 자주 있으셨을까요?
+2026-11-24 00:30:19,026 INFO [session-b400c470] gemini 이벤트 요약 — 오디오청크=139 출력전사=53 입력전사=3 턴종료=4 call_log_entries=3
+2026-11-24 00:30:19,105 INFO call ended: session-b400c470
+2026-11-24 00:30:23,218 INFO [session-63e62778] 어르신: 뭐라고요? 소리가 끊겨서 잘 안 들려요.
+2026-11-24 00:30:23,219 INFO [session-63e62778] gemini: 아이고, 제 목소리가 잘 안 들리셨나 봐요. 요즘 다른 곳 불편한 데 없이 몸은 좀 어떠신가 해서요.
+2026-11-24 00:30:24,226 INFO [session-449d3778] 어르신: 잘 안 들려요.
+2026-11-24 00:30:24,226 INFO [session-449d3778] gemini: 아이고, 제 목소리가 잘 안 들리셨나 봐요. 요즘 건강은 어떠신지, 어디 아프신 데는 없으신지 여쭤봤어요. 괜찮으세요?
+2026-11-24 00:30:30,490 INFO [session-63e62778] 음성 들어감 -> 툴 선정(check_in): 15 ms
+2026-11-24 00:30:30,490 INFO tool call: check_in({"assessment": "문제없음", "reason": "어르신이 몸은 괜찮다고 답변함.", "stage": "health"})
+2026-11-24 00:30:30,491 INFO [stage] health: try(3) -> completed(-1) [assessment=문제없음, question=health_entry]
+2026-11-24 00:30:30,491 INFO [stage] picked depression (level=try, priority=2, severity=None, turn=4)
+2026-11-24 00:30:30,491 INFO [question] selected: {"id": "depression_entry", "text": "생활 의욕과 열정 관점에서 문제가 있는지 확인하기 위해 가볍게 물어보세요. ", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": "어르신이 본인의 기분·기력 상태(예: 가라앉는다, 축 처진다, 흥이 안 난다)에 대해 답변하도록 유도하세요.", "severity": null, "is_entry": true, "improvise": true, "tags": []}
+2026-11-24 00:30:30,491 INFO [session-63e62778] gemini tool call: check_in({'assessment': '문제없음', 'reason': '어르신이 몸은 괜찮다고 답변함.', 'stage': 'health'})
+2026-11-24 00:30:31,372 INFO [session-63e62778] 툴 호출 -> LLM 답변 생성: 880 ms
+2026-11-24 00:30:31,518 INFO [session-449d3778] 음성 들어감 -> 툴 선정(check_in): 0 ms
+2026-11-24 00:30:31,518 INFO tool call: check_in({"assessment": "문제없음", "reason": "어르신이 몸은 괜찮다고 답변함.", "stage": "health"})
+2026-11-24 00:30:31,518 INFO [stage] health: try(3) -> completed(-1) [assessment=문제없음, question=health_entry]
+2026-11-24 00:30:31,519 INFO [stage] picked depression (level=try, priority=2, severity=None, turn=4)
+2026-11-24 00:30:31,519 INFO [question] selected: {"id": "depression_entry", "text": "생활 의욕과 열정 관점에서 문제가 있는지 확인하기 위해 가볍게 물어보세요. ", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": "어르신이 본인의 기분·기력 상태(예: 가라앉는다, 축 처진다, 흥이 안 난다)에 대해 답변하도록 유도하세요.", "severity": null, "is_entry": true, "improvise": true, "tags": []}
+2026-11-24 00:30:31,519 INFO [session-449d3778] gemini tool call: check_in({'assessment': '문제없음', 'reason': '어르신이 몸은 괜찮다고 답변함.', 'stage': 'health'})
+2026-11-24 00:30:32,352 INFO [session-449d3778] 툴 호출 -> LLM 답변 생성: 833 ms
+2026-11-24 00:30:37,624 INFO [session-63e62778] 어르신: 이제 들려요. 몸은 괜찮아요?
+2026-11-24 00:30:37,624 INFO [session-63e62778] gemini: 다행이에요. 혹시 요즘 기분이 좀 가라앉거나 축 처지는 느낌을 받은 적은 없으세요?
+2026-11-24 00:30:39,161 INFO [session-449d3778] 어르신: 아, 이제 들려요. 몸은 괜찮아요?
+2026-11-24 00:30:39,161 INFO [session-449d3778] gemini: 다행이네요. 그럼 혹시 요즘 기분이 가라앉거나 의욕이 없다고 느끼신 적은 없으세요?
+2026-11-24 00:30:39,304 INFO [session-63e62778] gemini 이벤트 요약 — 오디오청크=159 출력전사=58 입력전사=5 턴종료=6 call_log_entries=5
+2026-11-24 00:30:39,375 INFO call ended: session-63e62778
+2026-11-24 00:30:40,728 INFO [session-449d3778] gemini 이벤트 요약 — 오디오청크=177 출력전사=58 입력전사=5 턴종료=6 call_log_entries=5
+2026-11-24 00:30:40,804 INFO call ended: session-449d3778
+INFO:     127.0.0.1:52339 - "WebSocket /ws/browser?model=gemini-3.1-flash-live-preview" [accepted]
+INFO:     connection open
+2026-11-24 00:31:01,312 INFO call started: session-1aab28b1 (model=gemini-3.1-flash-live-preview)
+INFO:     127.0.0.1:52341 - "WebSocket /ws/browser?model=gemini-3.1-flash-live-preview" [accepted]
+INFO:     connection open
+2026-11-24 00:31:01,323 INFO call started: session-6b4ba51c (model=gemini-3.1-flash-live-preview)
+2026-11-24 00:31:02,310 INFO tool call: start_call({})
+2026-11-24 00:31:02,310 INFO [session-6b4ba51c] gemini tool call: start_call({})
+2026-11-24 00:31:02,355 INFO tool call: start_call({})
+2026-11-24 00:31:02,355 INFO [session-1aab28b1] gemini tool call: start_call({})
+2026-11-24 00:31:03,186 INFO [session-6b4ba51c] 툴 호출 -> LLM 답변 생성: 875 ms
+2026-11-24 00:31:03,249 INFO [session-1aab28b1] 툴 호출 -> LLM 답변 생성: 893 ms
+2026-11-24 00:31:09,241 INFO [session-6b4ba51c] gemini: 어르신, 안녕하세요! 건강하게 잘 지내셨어요? 최근에 어디 편찮으신 데는 없으셨고요?
+2026-11-24 00:31:09,882 INFO [session-1aab28b1] gemini: 어르신 안녕하세요. 어르신 건강관리 에이전트예요. 그동안 건강하게 잘 지내셨어요?
+2026-11-24 00:31:14,825 INFO [session-6b4ba51c] 음성 들어감 -> 툴 선정(check_in): 1 ms
+2026-11-24 00:31:14,826 INFO tool call: check_in({"assessment": "문제없음", "reason": "잘 지내셨다고 대답함."})
+2026-11-24 00:31:14,826 INFO [stage] picked event (level=try, priority=5, severity=None, turn=1)
+2026-11-24 00:31:14,826 INFO [question] selected: {"id": "event_1", "text": "최근에 '손주 결혼식' 하셨다고 들었는데, 어떠셨어요?", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": null, "severity": "high", "is_entry": false, "improvise": false, "tags": []}
+2026-11-24 00:31:14,826 INFO [session-6b4ba51c] gemini tool call: check_in({'assessment': '문제없음', 'reason': '잘 지내셨다고 대답함.'})
+2026-11-24 00:31:15,640 INFO [session-6b4ba51c] 툴 호출 -> LLM 답변 생성: 813 ms
+2026-11-24 00:31:15,699 INFO [session-1aab28b1] 음성 들어감 -> 툴 선정(check_in): 1 ms
+2026-11-24 00:31:15,699 INFO tool call: check_in({"assessment": "문제없음", "reason": "어르신이 잘 지냈다고 답변함."})
+2026-11-24 00:31:15,699 INFO [stage] picked event (level=try, priority=5, severity=None, turn=1)
+2026-11-24 00:31:15,699 INFO [question] selected: {"id": "event_1", "text": "최근에 '손주 결혼식' 하셨다고 들었는데, 어떠셨어요?", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": null, "severity": "high", "is_entry": false, "improvise": false, "tags": []}
+2026-11-24 00:31:15,699 INFO [session-1aab28b1] gemini tool call: check_in({'assessment': '문제없음', 'reason': '어르신이 잘 지냈다고 답변함.'})
+2026-11-24 00:31:16,570 INFO [session-1aab28b1] 툴 호출 -> LLM 답변 생성: 870 ms
+2026-11-24 00:31:21,922 INFO [session-6b4ba51c] 어르신: 네. 잘 지냈어요.
+2026-11-24 00:31:21,922 INFO [session-6b4ba51c] gemini: 그러셨군요! 다행이에요. 최근에 손주 결혼식 하셨다고 들었는데, 어떠셨어요?
+2026-11-24 00:31:21,936 INFO [session-1aab28b1] 어르신: 잘 지냈어요.
+2026-11-24 00:31:21,936 INFO [session-1aab28b1] gemini: 다행이에요. 참, 최근에 손주 결혼식 하셨다고 들었는데, 어떠셨어요?
+2026-11-24 00:31:27,431 INFO [session-6b4ba51c] 음성 들어감 -> 툴 선정(check_in): 0 ms
+2026-11-24 00:31:27,431 INFO tool call: check_in({"assessment": "재질문", "reason": "잘 안 들린다고 하심."})
+2026-11-24 00:31:27,432 INFO [hearing] repeat requested (assessment=재질문, reason='잘 안 들린다고 하심.') — no judgment recorded
+2026-11-24 00:31:27,432 INFO [session-6b4ba51c] gemini tool call: check_in({'assessment': '재질문', 'reason': '잘 안 들린다고 하심.'})
+2026-11-24 00:31:27,462 INFO [session-1aab28b1] 음성 들어감 -> 툴 선정(check_in): 0 ms
+2026-11-24 00:31:27,463 INFO tool call: check_in({"stage": "event", "assessment": "재질문", "reason": "어르신이 질문을 잘 듣지 못함."})
+2026-11-24 00:31:27,463 INFO [hearing] repeat requested (assessment=재질문, reason='어르신이 질문을 잘 듣지 못함.') — no judgment recorded
+2026-11-24 00:31:27,463 INFO [session-1aab28b1] gemini tool call: check_in({'stage': 'event', 'assessment': '재질문', 'reason': '어르신이 질문을 잘 듣지 못함.'})
+2026-11-24 00:31:28,370 INFO [session-1aab28b1] 툴 호출 -> LLM 답변 생성: 907 ms
+2026-11-24 00:31:28,472 INFO [session-6b4ba51c] 툴 호출 -> LLM 답변 생성: 1040 ms
+2026-11-24 00:31:35,413 INFO [session-1aab28b1] 어르신: 네? 잘 안 들려요.
+2026-11-24 00:31:35,413 INFO [session-1aab28b1] gemini: 아, 제 목소리가 잘 안 들리셨나 봐요. 최근에 손주 결혼식 하셨다고 들었는데, 어떠셨어요?
+2026-11-24 00:31:37,227 INFO [session-6b4ba51c] 어르신: 네. 잘 안 들려요.
+2026-11-24 00:31:37,227 INFO [session-6b4ba51c] gemini: 제 목소리가 잘 안 들리셨나 봐요. 최근에 손주 결혼식 하셨다고 들었는데, 어떠셨는지 여쭤봤어요. 잘 들리시나요?
+2026-11-24 00:31:43,979 INFO [session-1aab28b1] 음성 들어감 -> 툴 선정(check_in): 1 ms
+2026-11-24 00:31:43,980 INFO tool call: check_in({"reason": "결혼식에 잘 다녀왔고 좋았다고 하심.", "stage": "event", "assessment": "문제없음"})
+2026-11-24 00:31:43,980 INFO [stage] event: try(5) -> completed(-1) [assessment=문제없음, question=event_1]
+2026-11-24 00:31:43,980 INFO [stage] picked interest (level=try, priority=4, severity=None, turn=2)
+2026-11-24 00:31:43,980 INFO [question] selected: {"id": "hobby_1", "text": "평소 즐겨하시던 '등산', 요즘도 하고 계세요?", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": null, "severity": "high", "is_entry": false, "improvise": false, "tags": []}
+2026-11-24 00:31:43,980 INFO [session-1aab28b1] gemini tool call: check_in({'reason': '결혼식에 잘 다녀왔고 좋았다고 하심.', 'stage': 'event', 'assessment': '문제없음'})
+2026-11-24 00:31:44,890 INFO [session-1aab28b1] 툴 호출 -> LLM 답변 생성: 909 ms
+2026-11-24 00:31:45,684 INFO [session-6b4ba51c] 음성 들어감 -> 툴 선정(check_in): 1 ms
+2026-11-24 00:31:45,685 INFO tool call: check_in({"stage": "event", "reason": "결혼식 잘 다녀왔고 좋았다고 하심.", "assessment": "문제없음"})
+2026-11-24 00:31:45,685 INFO [stage] event: try(5) -> completed(-1) [assessment=문제없음, question=event_1]
+2026-11-24 00:31:45,685 INFO [stage] picked interest (level=try, priority=4, severity=None, turn=2)
+2026-11-24 00:31:45,685 INFO [question] selected: {"id": "hobby_1", "text": "평소 즐겨하시던 '등산', 요즘도 하고 계세요?", "asked": true, "fail_count": 0, "depends_on": null, "gap": 0, "note": null, "severity": "high", "is_entry": false, "improvise": false, "tags": []}
+2026-11-24 00:31:45,685 INFO [session-6b4ba51c] gemini tool call: check_in({'stage': 'event', 'reason': '결혼식 잘 다녀왔고 좋았다고 하심.', 'assessment': '문제없음'})
+2026-11-24 00:31:46,598 INFO [session-6b4ba51c] 툴 호출 -> LLM 답변 생성: 912 ms
+2026-11-24 00:31:51,942 INFO [session-1aab28b1] 어르신: 결혼식 잘 다녀왔어요. 아주 좋았어요.
+2026-11-24 00:31:51,942 INFO [session-1aab28b1] gemini: 그러셨구나, 정말 좋은 시간 보내셨겠어요. 혹시 평소 즐겨하시던 등산, 요즘도 하고 계세요?
+2026-11-24 00:31:53,596 INFO [session-1aab28b1] gemini 이벤트 요약 — 오디오청크=106 출력전사=37 입력전사=3 턴종료=4 call_log_entries=3
+2026-11-24 00:31:53,695 INFO call ended: session-1aab28b1
+2026-11-24 00:31:53,867 INFO [session-6b4ba51c] 어르신: 네, 결혼식 잘 다녀왔어요. 아주 좋았어요.
+2026-11-24 00:31:53,867 INFO [session-6b4ba51c] gemini: 행복한 시간 보내고 오셨다니 저도 기분이 좋네요. 그럼 평소 즐겨하시던 등산, 요즘도 하고 계세요?
+2026-11-24 00:31:55,506 INFO [session-6b4ba51c] gemini 이벤트 요약 — 오디오청크=117 출력전사=44 입력전사=3 턴종료=4 call_log_entries=3
+2026-11-24 00:31:55,577 INFO call ended: session-6b4ba51c

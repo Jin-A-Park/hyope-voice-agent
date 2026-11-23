@@ -286,6 +286,10 @@ class CallStageBuffer:
     # 실제 판정(logic_data/문항 채점) 없이 곧장 _consume_pending_gap으로 흘려보내야 하므로,
     # check_in 상단에서 이 플래그로 게이트한다(resource_offer_pending과 동일한 패턴).
     awaiting_gap_answer: bool = False
+    # "잘 안 들려요"류(check_in assessment="재질문")가 연달아 나온 횟수 — 판정 없이 같은 질문을
+    # 다시 하게 하되, 여러 번 반복되면 연결 상태 안내를 덧붙인다(agent/tools.py의
+    # _repeat_question_response). 실제 답변이 판정되는 순간 0으로 초기화된다.
+    hearing_retry_count: int = 0
     # CLOSING 단계에서 "문제없음"이 아닌 답(곁가지 질문/걱정거리 등)이 나온 직후에만 True — 그
     # 답을 받아준 턴과 마무리 질문("더 궁금한 거 있으세요?")을 다시 묻는 턴을 분리하기 위한
     # 게이트다(resource_offer_pending/awaiting_gap_answer와 동일한 패턴). 이게 없으면 한 next_step
