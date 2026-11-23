@@ -4,7 +4,15 @@
 실시간 음성 대화를 진행하며, 정해진 임상 질문(우울·불안·신체건강·인지기능·복약/식사 등)을 자연스러운
 대화 흐름 속에서 묻고, 답변을 분석해 통화 종료 후 결과를 메인 서버(hyope-backend, Spring)로 전달한다.
 
-세 자매 레포 중 하나다: `hyope-backend`(Spring 메인 서버) · `hyope-frontend`(Flutter 앱) · 이 레포.
+## 데모
+
+https://github.com/user-attachments/assets/74f2c9dc-7948-4661-b43b-f91b0fbcb322
+
+
+
+
+
+
 
 ## 구조
 
