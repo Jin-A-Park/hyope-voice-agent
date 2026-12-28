@@ -96,13 +96,13 @@ def compute_assessment(call_log_entries: list, logic_data: dict, emergencies: li
 
 def load_call_result_processed() -> set[str]:
     if CALL_RESULT_PROCESSED_FILE.exists():
-        return set(CALL_RESULT_PROCESSED_FILE.read_text().split())
+        return set(CALL_RESULT_PROCESSED_FILE.read_text(encoding="utf-8").split())
     return set()
 
 
 def mark_call_result_processed(entry_id: str) -> None:
     CALL_RESULT_PROCESSED_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with CALL_RESULT_PROCESSED_FILE.open("a") as f:
+    with CALL_RESULT_PROCESSED_FILE.open("a", encoding="utf-8") as f:
         f.write(entry_id + "\n")
 
 
@@ -167,7 +167,7 @@ def pending_call_results() -> list[dict]:
         return []
     processed = load_call_result_processed()
     entries = []
-    for line in CALL_RESULT_OUTBOX.read_text().splitlines():
+    for line in CALL_RESULT_OUTBOX.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         # * 깨진 줄 하나 때문에 예외가 나면 그 뒤의 모든 통화 결과 전송이 막힌다 —
