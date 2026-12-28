@@ -89,6 +89,11 @@
     <option value="gemini-3.1-flash-live-preview">Gemini Live (gemini-3.1-flash-live-preview)</option>
   </select>
 
+  <div class="field">
+    <label for="fToken">데모 접속 토큰 (서버의 BROWSER_DEMO_TOKEN)</label>
+    <input id="fToken" type="password" autocomplete="off">
+  </div>
+
   <details id="profileForm">
     <summary>테스트용 어르신 정보 (선택 — 비워두면 전화와 다르게 취미/근황/주소 기반 툴콜은 확인 못 함)</summary>
     <div class="field">
@@ -272,6 +277,7 @@ function collectInit() {
   const hasProfile = address || hobbies.length || events.length;
   return {
     type: "init",
+    token: $("fToken").value.trim(),
     phone_number: $("fPhone").value.trim() || null,
     profile: hasProfile ? { address: address || null, hobbies, recent_events: events } : null,
   };
@@ -290,7 +296,10 @@ function startCall() {
   ws.onopen = () => ws.send(JSON.stringify(collectInit()));
   ws.onmessage = (evt) => handleServerMessage(JSON.parse(evt.data));
   ws.onerror = () => addError("연결에 실패했습니다.");
-  ws.onclose = () => { stopMicStreaming(); endUi(); };
+  ws.onclose = (evt) => {
+    stopMicStreaming();
+    endUi(evt.code === 1008 ? "접속이 거절되었습니다. 데모 접속 토큰을 확인하세요." : undefined);
+  };
 }
 
 function hangUp() {

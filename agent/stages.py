@@ -137,7 +137,7 @@ def _load_question_bank() -> dict[StageType, list[QuestionCandidate]]:
     # * 그 구분을 없앴다 — 옛 entry였던 문항도 그냥 priority=0(기본값, JSON에 안 적으면 자동으로 0)으로
     # * 두면 다른 문항(priority>=1)보다 항상 먼저 뽑히므로, 특별 취급 코드 없이 우선순위 하나로 통일된다.
 
-    raw: dict = json.loads((ROOT / "static" / "questions.json").read_text())
+    raw: dict = json.loads((ROOT / "static" / "questions.json").read_text(encoding="utf-8"))
     bank: dict[StageType, list[QuestionCandidate]] = {}
     for stage_value, items in raw.items():
         stage = StageType(stage_value)
@@ -411,3 +411,8 @@ def get_or_create_buffer(call_id: str, profile: dict | None = None) -> CallStage
         buffer.stages[StageType.EVENT].questions = build_event_questions(profile)
         active_calls[call_id] = buffer
     return active_calls[call_id]
+
+
+def release_buffer(call_id: str) -> None:
+    # * 통화가 끝나면 server.py가 호출한다 — 안 지우면 통화할 때마다 상태가 메모리에 계속 쌓인다.
+    active_calls.pop(call_id, None)
