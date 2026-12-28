@@ -16,7 +16,8 @@ from fastapi import WebSocket, WebSocketDisconnect
 
 from agent import brain, prompts, tools as agent_tools
 from integrations import dispatch
-from sinks import OutputSink, BrowserSink, CallSink, call_media_to_pcm16k, pcm24k_to_pcm16k
+from integrations.crisis_session import CrisisSession, note_elder_audio
+from sinks import OutputSink, BrowserSink, CallSink, browser_audio_rms, call_media_rms, call_media_to_pcm16k, pcm24k_to_pcm16k
 
 
 
@@ -86,11 +87,12 @@ def _build_setup_message(model: str) -> dict:
                 },
             },
             "outputAudioTranscription": {},
-            "inputAudioTranscription": {},
+            # 언어를 안 정하면 "네"를 "de"로 적거나 앞의 "아니요"를 빠뜨린다 — 위기 감지가 전사문에 기댄다.
+            "inputAudioTranscription": {"languageCodes": ["ko-KR"]},
         },
     }
 
-async def _pump_downstream_call(client_ws: WebSocket, upstream) -> None:
+async def _pump_downstream_call(client_ws: WebSocket, upstream, state: dict) -> None:
     # * phone call -> Gemini. media는 8kHz μ-law -> 16kHz PCM16으로 변환해 realtimeInput으로.
     
     resample_state = None
@@ -99,6 +101,7 @@ async def _pump_downstream_call(client_ws: WebSocket, upstream) -> None:
         etype = event.get("event")
 
         if etype == "media":
+            note_elder_audio(state, call_media_rms(event["media"]["payload"]))
             b64_pcm16, resample_state = call_media_to_pcm16k(event["media"]["payload"], resample_state)
             await upstream.send(json.dumps({
                 "realtimeInput": {"audio": {"data": b64_pcm16, "mimeType": "audio/pcm;rate=16000"}},
@@ -108,7 +111,7 @@ async def _pump_downstream_call(client_ws: WebSocket, upstream) -> None:
         elif etype == "stop":
             return
 
-async def _pump_downstream_browser(client_ws: WebSocket, upstream) -> None:
+async def _pump_downstream_browser(client_ws: WebSocket, upstream, state: dict) -> None:
     # * 브라우저 -> Gemini. PCM16 24kHz(이미 raw PCM, μ-law 아님) -> 16kHz로 리샘플만 해서 전달.
     
     resample_state = None
@@ -117,6 +120,7 @@ async def _pump_downstream_browser(client_ws: WebSocket, upstream) -> None:
         kind = msg.get("type")
 
         if kind == "audio":
+            note_elder_audio(state, browser_audio_rms(msg["audio"]))
             b64_pcm16_16k, resample_state = pcm24k_to_pcm16k(msg["audio"], resample_state)
             await upstream.send(json.dumps({
                 "realtimeInput": {"audio": {"data": b64_pcm16_16k, "mimeType": "audio/pcm;rate=16000"}},
@@ -130,6 +134,28 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
     ending = False
     agent_text_parts: list[str] = []
     elder_text_parts: list[str] = []
+
+    async def _resume_after_crisis(text: str) -> None:
+        await upstream.send(json.dumps({
+            "clientContent": {"turns": [{"role": "user", "parts": [{"text": text}]}], "turnComplete": True},
+        }))
+
+    crisis_session = CrisisSession(sink, state, session_id, hang_up=upstream.close, resume=_resume_after_crisis)
+    sink = crisis_session.sink  # 이 아래의 모든 출력은 위기 중에 막힌다
+
+    def _flush_before_crisis() -> None:
+        """위기를 알린 말씀까지를 한 쌍으로 기록하고, 말하다 만 모델 발화는 버린다."""
+        if elder_text_parts and state.get("_last_agent_utterance"):
+            state["call_log_entries"].append({
+                "sequence": len(state["call_log_entries"]) + 1,
+                "question": state["_last_agent_utterance"],
+                "answer": "".join(elder_text_parts),
+                "asked_at": state.get("_last_agent_utterance_at") or brain.spring_timestamp(),
+                "crisis": crisis_session.kind,
+            })
+        elder_text_parts.clear()
+        agent_text_parts.clear()
+
     # 응답을 다 생성했다고(turnComplete) 상대가 그걸 다 "재생"했다는 보장은 없다 — end_call로
     # 끊기 직전 마지막 발화가 재생될 시간을 벌어주기 위해 이번 턴에서 보낸 오디오 바이트 수를
     # 세어둔다(Gemini 출력도 PCM16 24kHz mono = 초당 48000바이트).
@@ -173,7 +199,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                         turn_audio_bytes += len(base64.b64decode(inline["data"]))
                         await sink.send_audio(inline["data"])
                 out_text = (server_content.get("outputTranscription") or {}).get("text")
-                if out_text:
+                if out_text and not sink.muted:  # 어르신께 들리지 않은 말은 기록하지 않는다
                     event_counts["output_transcription"] += 1
                     _mark_answer_started()
                     if not agent_text_parts:  # 이 턴의 첫 델타 — call_log_entries.asked_at으로 쓸 시각을 못박는다
@@ -187,8 +213,12 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                 if in_text:
                     event_counts["input_transcription"] += 1
                     timing["voice_in"] = time.perf_counter()  # 가장 최근 델타 수신 시각으로 근사
-                    elder_text_parts.append(in_text)
-                    await sink.send_event({"type": "transcript", "role": "elder", "delta": in_text})
+                    await sink.inner.send_event({"type": "transcript", "role": "elder", "delta": in_text})
+                    if not crisis_session.active:  # 위기 중 답변은 crisis_session이 기록한다
+                        elder_text_parts.append(in_text)
+                    await crisis_session.hear(in_text)
+                    if crisis_session.active:
+                        _flush_before_crisis()
                 # * turnComplete는 "모델 턴이 끝났다"는 뜻일 뿐 "어르신 턴이 끝났다"는 보장이 아니다.
                 # * 툴 호출 후 응답을 이어가는 동안 모델이 아무 말도 안 하는 무음 턴에서도 turnComplete가
                 # * 여러 번 온다 — 그때마다 말풍선/call_log_entries를 확정하면 어르신이 그 사이 이어 말한
@@ -196,6 +226,8 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                 # * 응답한 턴)에서만 확정한다.
                 if server_content.get("turnComplete"):
                     event_counts["turn_complete"] += 1
+                if server_content.get("turnComplete") or server_content.get("interrupted"):
+                    crisis_session.model_turn_ended()
                 if server_content.get("turnComplete") and agent_text_parts:
                     if elder_text_parts:
                         elder_answer = "".join(elder_text_parts)
@@ -212,6 +244,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                     log.info("[%s] gemini: %s", session_id, joined)
                     state["_last_agent_utterance"] = joined
                     agent_text_parts.clear()
+                    crisis_session.turn_over()
                     await sink.send_event({"type": "turn_done"})
                     if ending:
                         playback_seconds = turn_audio_bytes / (24000 * 2)  # PCM16 24kHz mono
@@ -240,6 +273,10 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                 for fc in calls:
                     name = fc["name"]
                     result = await dispatch.dispatch_tool(state, name, fc.get("args") or {}) # * 실제 툴 호출
+                    await crisis_session.sync()
+                    if crisis_session.active:
+                        _flush_before_crisis()
+                        ending = False
                     parsed = json.loads(result)
                     if ending_this_batch and name != "end_call" and "next_step" in parsed:
                         parsed["next_step"] = (
@@ -251,7 +288,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                     })
                     log.info("[%s] gemini tool call: %s(%s)", session_id, name, fc.get("args"))
                     await sink.send_event({"type": "tool_used", "name": name})
-                    if name == "end_call":
+                    if name == "end_call" and not crisis_session.active:
                         ending = True
                 await upstream.send(json.dumps({ # * 실행 결과 다시 전송
                     "toolResponse": {"functionResponses": function_responses},
@@ -265,6 +302,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
         log.exception("[%s] gemini upstream pump failed", session_id)
         return False
     finally:
+        crisis_session.stop()
         log.info(
             "[%s] gemini 이벤트 요약 — 오디오청크=%d 출력전사=%d 입력전사=%d 턴종료=%d "
             "call_log_entries=%d",
@@ -301,7 +339,7 @@ async def run_session(client_ws: WebSocket, state: dict, model: str, session_id:
 
     async with _open_session(model) as upstream:
         upstream_task = asyncio.create_task(_pump_upstream(upstream, CallSink(client_ws), state, session_id))
-        downstream_task = asyncio.create_task(_pump_downstream_call(client_ws, upstream))
+        downstream_task = asyncio.create_task(_pump_downstream_call(client_ws, upstream, state))
 
         done, pending = await asyncio.wait(
             {upstream_task, downstream_task}, return_when=asyncio.FIRST_COMPLETED
@@ -326,7 +364,7 @@ async def run_browser_session(client_ws: WebSocket, state: dict, model: str, ses
         await client_ws.send_json({"type": "ready"})
 
         upstream_task = asyncio.create_task(_pump_upstream(upstream, BrowserSink(client_ws), state, session_id))
-        downstream_task = asyncio.create_task(_pump_downstream_browser(client_ws, upstream))
+        downstream_task = asyncio.create_task(_pump_downstream_browser(client_ws, upstream, state))
 
         done, pending = await asyncio.wait(
             {upstream_task, downstream_task}, return_when=asyncio.FIRST_COMPLETED

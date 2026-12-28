@@ -20,6 +20,11 @@ def call_media_rms(b64_ulaw: str) -> int:
     return audioop.rms(pcm, 2)
 
 
+def browser_audio_rms(b64_pcm16: str) -> int:
+    pcm = base64.b64decode(b64_pcm16)
+    return audioop.rms(pcm[:len(pcm) // 2 * 2], 2)
+
+
 def call_media_to_pcm24k(b64_ulaw: str, state) -> tuple[str, object]:
     # * 전화가 보낸 μ-law 8kHz 청크를 xAI Realtime이 기대하는 PCM16 24kHz로.
     ulaw = base64.b64decode(b64_ulaw)

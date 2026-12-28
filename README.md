@@ -19,15 +19,17 @@ https://github.com/user-attachments/assets/74f2c9dc-7948-4661-b43b-f91b0fbcb322
 ```
 agent/            순수 로직 — 네트워킹 없음
   brain.py          통화 state, 질문은행 조립, 통화 결과 파일 기록(write_call_result_outbox)
-  tools.py          8개 툴(checkin_start, log_answer_analysis, double_check, flag_emergency,
-                     search_nearby_resource, send_resource_info, update_recipient_profile,
-                     end_call)의 스키마 + 실제 구현 + run_tool 디스패처
+  crisis.py         위기 감지, 정해진 안내 문구, 가족에게 나가는 정보 거르기(family_view)
+  tools.py          7개 툴(start_call, report_crisis, check_in, check_external_api_necessity,
+                     send_resource_info, update_recipient_profile, end_call)의 스키마 + 실제 구현 +
+                     run_tool 디스패처
   prompts.py        시스템 프롬프트
 
 integrations/      네트워킹 — 외부 API 호출
   dispatch.py        agent/tools.run_tool 앞단에서 네트워킹 필요한 툴 호출을 가로채는 허브
   geo.py             카카오 로컬 API — 주소 → 좌표 → 주변 노인복지시설 검색
   sms.py             ClawOps Messages API — 도움처 안내 문자 발송
+  crisis_session.py  위기 중 모델 음성을 막고 녹음된 안내만 재생(xAI/Gemini 공용)
   worker.py          runtime/ 폴링 → 채점 → Spring POST(백그라운드 스레드, server.py가 기동)
 
 server.py          FastAPI 앱. WebSocket(브라우저 데모/실제 전화) 라우팅, ClawOps 웹훅, /call 트리거
@@ -46,7 +48,7 @@ runtime/           통화 중 쌓이는 내구성 큐 파일들(git-ignored) —
 1. **발신**: Spring이 `POST /call`(`X-API-KEY` 인증)로 `recipient_id`/`phone_number`/`profile`을 보내면,
    즉시 `{"status": "accepted"}`를 반환하고 백그라운드에서 ClawOps로 실제 발신.
 2. **음성 세션**: 전화가 연결되면 `/ws/call-stream` WebSocket으로 오디오가 흐르고, `server.py`(xAI)
-   또는 `gemini_loader.py`(Gemini)가 모델과 세션을 중개한다 — 모델은 8개 툴을 호출하며 질문은행을
+   또는 `gemini_loader.py`(Gemini)가 모델과 세션을 중개한다 — 모델은 7개 툴을 호출하며 질문은행을
    따라 대화를 진행한다. `/ws/browser`는 같은 흐름을 전화 없이 브라우저에서 테스트하기 위한 경로.
 3. **통화 종료**: `agent/brain.py`의 `write_call_result_outbox()`가 통화 로그·판정 데이터를
    `runtime/call_results/outbox.jsonl`에 한 줄 append(내구성 큐 — 실제 POST와 분리).
@@ -54,8 +56,23 @@ runtime/           통화 중 쌓이는 내구성 큐 파일들(git-ignored) —
    기동)로 이 파일을 2초 간격 폴링 → 채점 서비스(`ASSESS_URL`, 없으면 placeholder 점수) 호출 →
    Spring `POST /internal/call-results`로 전송. 성공해야만 처리완료 원장(ledger)이 전진하므로,
    Spring이 잠시 죽어도 재시도로 결국 전달된다.
-5. **위급 신호**: `flag_emergency` 툴이 high severity로 호출되면 별도로 `runtime/alerts/inbox.jsonl`에
-   쌓이고, 같은 worker.py 루프가 Spring `POST /internal/emergency-alerts`로 즉시 전달한다.
+5. **위기 신호**: 아래 '위기 대응 절차' 참고.
+
+## 위기 대응 절차
+
+자살 위기, 부상·응급, 학대 의심 신호를 모델의 `report_crisis` 호출, `check_in`의 판정 이유, 서버의 전사문 검사로
+함께 찾는다. 하나만 걸려도 절차를 시작한다.
+
+- **통화:** 모델 음성과 다음 질문을 막고, `static/crisis/`에 녹음된 문구만 재생한다. 어르신 답이 없어도 다음 안내로
+  넘어간다. 학대 의심은 "편하게 말씀하실 수 있다"고 분명히 답하실 때만 이어가고, 아니면 다른 화제로 돌아간다.
+- **알림:** 통화가 끝나기를 기다리지 않고 담당자 문자(`STAFF_ALERT_PHONE_NUMBER`), Spring `POST /internal/emergency-alerts`,
+  보호자 문자를 보낸다. 실패한 경로만 다시 시도한다. **학대 의심은 담당자에게만** 보낸다.
+- **가족 공개:** 학대가 의심된 통화는 대화·판정 이유·요약을 모두 빼고 "통화를 마쳤습니다."만 보낸다. 그 밖의 위기 문장은
+  profile의 `share_crisis_quotes`가 `true`일 때만 보낸다.
+- **기록:** `runtime/alerts/`의 `records.jsonl`(문장·답변·안내), `deliveries.jsonl`(전달 결과)
+
+> 안내 문구는 초안이다. 전문기관 검토 전에는 실제 어르신께 쓰지 않는다. 문구를 바꾸면
+> `python -m scripts.gen_crisis_clips`로 음성을 다시 만들고 직접 들어봐야 한다. 문구와 녹음이 다르면 서버가 시작되지 않는다.
 
 ## 채점 서비스 연동
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import os
 
-from clawops import AsyncClawOps
+from clawops import AsyncClawOps, ClawOps
 
 log = logging.getLogger("dispatcher")
 
@@ -66,6 +66,40 @@ def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
         except UnicodeDecodeError:
             truncated = truncated[:-1]
     return ""
+
+
+async def send_crisis_sms(to: str, resources: list[dict]) -> bool:
+    """위기 안내와 함께 어르신께 상담·신고 번호를 보낸다. 번호는 말로도 안내하므로 실패해도 절차는 계속된다."""
+    numbers = ", ".join(f"{r['name']} {r['phone']}" for r in resources)
+    body = _truncate_utf8_bytes(f"[HYOPE] {numbers}\n지금 바로 전화하세요. 24시간 받습니다.", _MAX_SMS_BYTES)
+    try:
+        await _sms_client().messages.create(
+            to=to, from_=os.environ["CLAWOPS_FROM_NUMBER"], body=body, type="sms",
+        )
+    except Exception:
+        log.exception("send_crisis_sms failed")
+        return False
+    return True
+
+
+def guardian_alert_body(recipient_name: str, signal: str, hotline: str) -> str:
+    # * 행동과 번호가 먼저 나온다 — 이름이나 문장이 길어 200바이트에서 잘려도 이 부분은 남아야 한다.
+    body = f"[HYOPE] 지금 전화해 보세요. {hotline}\n{recipient_name}님 통화 중 {signal}가 있었습니다."
+    return _truncate_utf8_bytes(body, _MAX_SMS_BYTES)
+
+
+def staff_alert_body(recipient_id, signal: str, alert_id: str, hotline: str) -> str:
+    # * 문자 미리보기로 새지 않도록 이름과 하신 말씀은 넣지 않는다.
+    return _truncate_utf8_bytes(f"[HYOPE 담당자] {signal}\n대상 {recipient_id}, 기록 {alert_id}\n{hotline}", _MAX_SMS_BYTES)
+
+
+def send_alert_sms(to: str, body: str) -> None:
+    """worker.py의 알림 스레드(동기)용. 실패는 예외로 올려 호출부가 재시도하게 한다."""
+    with ClawOps(
+        api_key=os.environ["CLAWOPS_API_KEY"], account_id=os.environ["CLAWOPS_ACCOUNT_ID"],
+        timeout=10.0, max_retries=0,
+    ) as client:
+        client.messages.create(to=to, from_=os.environ["CLAWOPS_FROM_NUMBER"], body=body, type="sms")
 
 
 def _call_summary_sms_body(recipient_name: str, highlights: str) -> str:

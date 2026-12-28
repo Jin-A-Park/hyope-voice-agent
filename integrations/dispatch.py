@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import logging
 
-from agent import tools as agent_tools
+from agent import crisis, tools as agent_tools
 from integrations import geo, sms
 
 log = logging.getLogger("dispatcher")
 
 
 async def dispatch_tool(state: dict, name: str, args: dict) -> str:
+    if crisis.active(state):
+        return agent_tools.run_tool(state, name, args)  # 위기 중에는 검색/문자 발송을 하지 않는다
+
     if name == "check_external_api_necessity":
         keyword = args.get("keyword")
         if keyword:

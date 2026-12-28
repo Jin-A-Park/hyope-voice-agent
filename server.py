@@ -23,7 +23,8 @@ from fastapi.staticfiles import StaticFiles
 
 from agent import brain, prompts, stages, tools as agent_tools
 from integrations import dispatch, sms, worker
-from sinks import OutputSink, BrowserSink, CallSink, call_media_rms, call_media_to_pcm24k
+from integrations.crisis_session import CrisisSession, note_elder_audio
+from sinks import OutputSink, BrowserSink, CallSink, browser_audio_rms, call_media_rms, call_media_to_pcm24k
 
 import gemini_loader
 
@@ -54,6 +55,7 @@ async def _lifespan(app: FastAPI):
     # 에이전트만 단독으로(웹 데모) 돌릴 때 사용. 기본값은 켜짐(기존과 동일한 동작).
     if os.environ.get("ENABLE_SPRING_WORKER", "true").strip().lower() != "false":
         threading.Thread(target=worker.run_forever, daemon=True).start()
+        threading.Thread(target=worker.run_alerts_forever, daemon=True).start()
     yield
 
 app = FastAPI(title="HYOPE AI voice agent", lifespan=_lifespan)
@@ -246,12 +248,18 @@ async def _play_filler_after_delay(sink: OutputSink, delay: float, session_id: s
         await sink.send_audio(FILLER_CLIPS[i])
 
 
+def _stop_crisis_session(state: dict) -> None:
+    session = state.pop("_crisis_session", None)
+    if session is not None:
+        session.stop()
+
+
 def _cancel_filler(task: asyncio.Task | None) -> None:
     if task is not None and not task.done():
         task.cancel()
 
 
-async def _pump_downstream(client_ws: WebSocket, upstream) -> None:
+async def _pump_downstream(client_ws: WebSocket, upstream, state: dict) -> None:
     # * 브라우저(/ws/browser)에서 받아온 데이터 -> 모델
 
     while True:
@@ -259,6 +267,7 @@ async def _pump_downstream(client_ws: WebSocket, upstream) -> None:
         kind = msg.get("type")
 
         if kind == "audio":
+            note_elder_audio(state, browser_audio_rms(msg["audio"]))
             await upstream.send(json.dumps({
                 "type": "input_audio_buffer.append",
                 "audio": msg["audio"],
@@ -283,6 +292,7 @@ async def _pump_downstream_call(
 
         if etype == "media":
             payload = event["media"]["payload"]
+            note_elder_audio(state, call_media_rms(payload))
             b64_pcm16, resample_state = call_media_to_pcm24k(payload, resample_state)
             await upstream.send(json.dumps({
                 "type": "input_audio_buffer.append",
@@ -310,6 +320,19 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
     # * 2. xAI realtime ws 이벤트 -> 서버 실행 -> 결과 다시 xAI -> 응답 재요청
 
     ending = False
+
+    async def _resume_after_crisis(text: str) -> None:
+        if state.get("_response_in_flight"):
+            await upstream.send(json.dumps({"type": "response.cancel"}))
+        await upstream.send(json.dumps({
+            "type": "conversation.item.create",
+            "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+        }))
+        await upstream.send(json.dumps({"type": "response.create"}))
+
+    crisis_session = CrisisSession(sink, state, session_id, hang_up=upstream.close, resume=_resume_after_crisis)
+    state["_crisis_session"] = crisis_session  # 통화가 끊기면 _stop_crisis_session이 멈춘다
+    sink = crisis_session.sink  # 이 아래의 모든 출력은 위기 중에 막힌다
 
     # "가장 최근 툴 호출 이후로 뭔가 말했는지"(response_had_audio)로 이어서 response.create를 걸지
     # 판단한다. 아직 진행 중인 응답이 있는데 response.create를 또 걸면 두 응답이 겹쳐서
@@ -368,6 +391,19 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
         log.info("[%s] 툴 호출 -> LLM 답변 생성: %.0f ms", session_id, elapsed_ms)
         timing["tool_called"] = None
 
+    def _flush_before_crisis() -> None:
+        """위기를 알린 말씀까지를 한 쌍으로 기록하고, 말하다 만 모델 발화는 버린다."""
+        if elder_text_parts and state.get("_last_agent_utterance"):
+            state["call_log_entries"].append({
+                "sequence": len(state["call_log_entries"]) + 1,
+                "question": state["_last_agent_utterance"],
+                "answer": " ".join(elder_text_parts),
+                "asked_at": state.get("_last_agent_utterance_at") or brain.spring_timestamp(),
+                "crisis": crisis_session.kind,
+            })
+        elder_text_parts.clear()
+        agent_text_parts.clear()
+
     async for raw in upstream:
         event = json.loads(raw)
         etype = event.get("type", "")
@@ -393,6 +429,8 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
             response_had_audio = True
             response_had_activity = True
             delta = event.get("delta", "")
+            if crisis_session.sink.muted:
+                continue  # 어르신께 들리지 않은 말은 기록하지 않는다
             if not agent_text_parts:  # 이 턴의 첫 델타 — call_log_entries.asked_at으로 쓸 시각을 못박는다
                 state["_last_agent_utterance_at"] = brain.spring_timestamp()
             agent_text_parts.append(delta)
@@ -413,12 +451,18 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
 
             timing["voice_in"] = time.perf_counter()
             transcript = event.get("transcript", "")
+            was_in_crisis = crisis_session.active
+            await crisis_session.hear(transcript + " ")
+            if was_in_crisis:
+                continue  # 위기 중 답변은 crisis_session이 기록한다
             log.info("\n[%s] 어르신: %s", session_id, transcript)  # 앞 줄바꿈으로 이전 턴과 구분
             delta = (" " if elder_text_parts else "") + transcript
             elder_text_parts.append(transcript)
-            await sink.send_event({
+            await crisis_session.sink.inner.send_event({
                 "type": "transcript", "role": "elder", "delta": delta,
             })
+            if crisis_session.active:
+                _flush_before_crisis()
         #모델이 tool 호출
         elif etype == "response.function_call_arguments.done":
             call_id = event["call_id"]
@@ -449,6 +493,10 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
             # 서버가 tool 실행 — check_external_api_necessity면 dispatch.dispatch_tool이
             # agent_tools.run_tool 부르기 전에 지오코딩/SMS 발송으로 nearby_resource/sms_sent를 채워 넣는다.
             result = await dispatch.dispatch_tool(state, name, args)
+            await crisis_session.sync()
+            if crisis_session.active:
+                _cancel_filler(pending_filler_task)
+                _flush_before_crisis()
             log.info(
                 "[%s] 툴 실행 소요(%s): %.1f ms",
                 session_id, name, (time.perf_counter() - t_called) * 1000,
@@ -503,10 +551,16 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
             timing["tool_called"] = t_called
 
             await sink.send_event({"type": "tool_used", "name": name})
-            if name == "end_call":
+            if name == "end_call" and not crisis_session.active:
                 ending = True  # 작별 인사(다음 response)까지는 듣고 나서 끊는다
 
         elif etype == "response.done":
+            crisis_session.model_turn_ended()
+            if crisis_session.active:
+                # 위기 중에는 모델에게 이어 말하라고 요청하지 않는다. 진행은 crisis_session이 한다.
+                response_pending = ending = False
+                state["_response_in_flight"] = False
+                continue
             if not response_had_activity:
                 # 이 응답이 툴 호출도 오디오도 전혀 없이 완전히 빈 채로 끝났다 — 정상적인 흐름이
                 # 아니다(모든 응답은 항상 말을 하거나 툴을 호출해야 한다). 상한 안에서 다시
@@ -547,6 +601,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                 log.info("[%s] 에이전트: %s", session_id, joined)
                 state["_last_agent_utterance"] = joined
                 agent_text_parts.clear()
+                crisis_session.turn_over()
             # 이 응답이 진짜로 끝났다(이어서 response.create를 걸지 않는다) — 이제부터 어르신 차례이니
             # MANUAL_TURN_DETECTION의 로컬 종료 감지가 commit/response.create를 걸어도 안전하다.
             state["_response_in_flight"] = False
@@ -689,13 +744,14 @@ async def browser_ws(client_ws: WebSocket) -> None:
             await client_ws.send_json({"type": "ready"})
 
             upstream_task = asyncio.create_task(_pump_upstream(upstream, BrowserSink(client_ws), state, session_id))
-            downstream_task = asyncio.create_task(_pump_downstream(client_ws, upstream))
+            downstream_task = asyncio.create_task(_pump_downstream(client_ws, upstream, state))
 
             done, pending = await asyncio.wait(
                 {upstream_task, downstream_task}, return_when=asyncio.FIRST_COMPLETED
             )
             for task in pending:
                 task.cancel()
+            _stop_crisis_session(state)
             for task in done:
                 exc = task.exception()
                 if exc and not isinstance(exc, (WebSocketDisconnect, asyncio.CancelledError)):
@@ -809,6 +865,7 @@ async def call_stream_ws(client_ws: WebSocket) -> None:
                 )
                 for task in pending:
                     task.cancel()
+                _stop_crisis_session(state)
                 had_error = False
                 for task in done:
                     exc = task.exception()

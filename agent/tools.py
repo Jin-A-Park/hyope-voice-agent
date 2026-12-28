@@ -1,5 +1,5 @@
 
-# * 6개 툴(start_call, check_in, check_external_api_necessity, end_call, update_recipient_profile,
+# * 7개 툴(start_call, report_crisis, check_in, check_external_api_necessity, end_call, update_recipient_profile,
 # * send_resource_info)의 스키마(build_tools)와 실제 구현, run_tool 디스패처. 실행 중인 통화의
 # * state(agent/brain.py의 new_call_state)를 읽고 쓰지만, 스테이지 상태머신 자체(어떤 스테이지가
 # * 우선인지, 질문을 어떻게 고르는지)는 agent/stages.py에 있다 — 여기는 "각 툴이 실제로 뭘 하는지"만
@@ -20,8 +20,10 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-from agent import prompts, stages
+from agent import crisis, prompts, stages
 
 log = logging.getLogger("tools")
 
@@ -122,6 +124,25 @@ def build_tools() -> list[dict]:
             "name": "start_call",
             "description": "통화 시작 후 인삿말 생성 툴입니다. 해당 툴의 반환값을 가지고 인삿말을 생성할 수 있습니다. ",
             "parameters": {"type": "object", "properties": {}, "required": []}
+        },
+        {
+            "type": "function",
+            "name": "report_crisis",
+            "description": "어르신 말씀에 다음 신호가 조금이라도 있으면 다른 말이나 다른 툴보다 먼저, 즉시 호출하십시오. "
+                        "확실하지 않아도 호출하고, 캐묻지 마십시오. 돌려 말하는 표현도 포함합니다.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string", "enum": list(crisis.KINDS),
+                        "description": "suicide: 죽고 싶다, 살기 싫다, 이제 갈 때가 됐다 등 죽음을 바라는 말. "
+                                    "medical: 쓰러짐, 머리를 다침, 심한 출혈, 숨쉬기 어려움, 심한 가슴 통증, 못 일어남. "
+                                    "abuse: 누가 때리거나 욕하거나 가두거나 돈을 빼앗거나 밥이나 약을 안 준다는 말.",
+                    },
+                    "quote": {"type": "string", "description": "어르신이 하신 말씀 그대로"},
+                },
+                "required": ["kind", "quote"],
+            }
         },
         {
             "type": "function",
@@ -532,8 +553,8 @@ def _advance(state: dict, buffer: stages.CallStageBuffer) -> dict:
                 "next_step": (
                     f"방금 말씀하신 \"{probe_signal}\"에 대해, 언제부터 그러셨는지·얼마나 자주 또는 "
                     "심하게 그러시는지 등을 자연스럽게 한 가지만 더 여쭤보세요. " + _ONE_QUESTION_GUARD +
-                    " 어르신 답을 들으면 같은 stage로 check_in을 다시 호출하세요 — assessment는 아무 "
-                    "값이나 넣어도 됩니다. 그러면 다음 질문을 안내해 드립니다."
+                    " 어르신 답을 들으면 같은 stage로 check_in을 다시 호출하세요 — assessment에는 그 답에 "
+                    "우려할 내용이 있는지, reason에는 새로 알게 된 내용을 넣으세요. 그러면 다음 질문을 안내해 드립니다."
                 ),
             }
         q = stage_state.next_question()
@@ -770,12 +791,79 @@ def _spawn_discomfort_flags(
         )
 
 
+def _record_probe_answer(
+    state: dict, stage_state: stages.StageState, assessment: str | None, reason: str | None,
+    discomfort_flags: list[dict] | None,
+) -> None:
+    # * 되묻기 답변은 척도 문항이 아니므로 item_judgments에는 넣지 않고, 영역의 근거와 심각도만 갱신한다.
+    category = stage_state.stage.value
+    if reason:
+        entry = state["logic_data"].setdefault(category, {"judgment": "문제있음", "reason": None})
+        entry["reason"] = f"{entry['reason']} / {reason}" if entry.get("reason") else reason
+    reported = [f.get("severity") for f in discomfort_flags or [] if f.get("category") == category]
+    if assessment == "문제있음":
+        reported.append({"low": "medium"}.get(stage_state.severity, "high"))
+    known = [s for s in [stage_state.severity, *reported] if s in SEVERITIES]
+    if known:
+        stage_state.severity = max(known, key=SEVERITIES.index)  # 올리기만 하고 내리지 않는다
+
+
+def _open_crisis_from_check_in(
+    state: dict, stage: str | None, reason: str | None, discomfort_flags: list[dict] | None,
+) -> bool:
+    # * 모델이 report_crisis를 안 불러도 판정 이유나 신호에 위기 표현이 있으면 절차를 시작한다.
+    texts = [reason, *[f.get("signal") for f in discomfort_flags or []]]
+    opened = False
+    for text in filter(None, texts):
+        for kind in crisis.detect(text):
+            opened = crisis.open_crisis(state, kind, text, "check_in", _now()) is not None or opened
+    buffer: stages.CallStageBuffer = state["_stage_buffer"]
+    if opened and reason and buffer.turn_count > 0 and stage == buffer.active_stage.value:
+        entry = state["logic_data"].get(stage) or {}
+        old = entry.get("reason")
+        state["logic_data"][stage] = {"judgment": "문제있음", "reason": f"{old} / {reason}" if old else reason}
+    return opened
+
+
+def _now() -> str:
+    # * agent/brain.py의 spring_timestamp와 같은 형식(brain이 이 모듈을 import해서 가져다 쓸 수 없다).
+    return datetime.now(ZoneInfo("Asia/Seoul")).replace(tzinfo=None).isoformat(timespec="seconds")
+
+
+def report_crisis(state: dict, kind: str, quote: str = "") -> str:
+    if kind not in crisis.KINDS:
+        return json.dumps({"ok": False, "error": f"unknown kind: {kind}"}, ensure_ascii=False)
+    crisis.open_crisis(state, kind, quote, "model", _now())
+    if crisis.active(state):
+        return crisis.HOLD_RESULT
+    # 이미 다뤘고 평소 대화로 돌아온 뒤다(학대 의심에서 "지금은 말하기 어렵다"고 하신 경우).
+    return json.dumps({
+        "ok": True, "next_step": "이미 기록했습니다. 그 이야기는 더 묻지 말고 하던 대화를 이어가세요.",
+    }, ensure_ascii=False)
+
+
+def resume_after_crisis(state: dict) -> str:
+    # * 어르신이 지금은 말하기 어렵다고 하셨을 때, 그 이야기와 무관한 다음 질문으로 넘긴다.
+    buffer: stages.CallStageBuffer = state["_stage_buffer"]
+    current = buffer.current()
+    current.awaiting_probe_answer = current.resource_offer_pending = False
+    buffer.awaiting_gap_answer = buffer.closing_concern_pending = False
+    result = _advance(state, buffer)
+    return (
+        "(안내: 방금 어르신이 하신 이야기는 다시 묻거나 언급하지 마세요. 툴을 호출하지 말고, 짧게 화제를 바꿔 "
+        "지금 바로 다음 질문만 하세요.) " + result.get("next_step", "")
+    )
+
+
 def check_in(
     state: dict, stage: str | None = None,
     assessment: str | None = None, reason: str | None = None,
     discomfort_flags: list[dict] | None = None,
 ) -> str:
     buffer: stages.CallStageBuffer = state["_stage_buffer"]
+
+    if _open_crisis_from_check_in(state, stage, reason, discomfort_flags):
+        return crisis.HOLD_RESULT
 
     # * "잘 안 들려요"류 — 답변이 아니므로 판정/상태 전이/대기 플래그(probe·도움처 제안 등) 소비를
     # * 전부 건너뛰고 방금 한 말을 다시 하게 한다. 인사 직후(turn_count==0)여도 마찬가지 — 그러면
@@ -844,6 +932,7 @@ def check_in(
     if stage_state.awaiting_probe_answer:
         # * 자세한 상황 파악을 위해 던진 probe_question 답변에 대한 처리
         stage_state.awaiting_probe_answer = False
+        _record_probe_answer(state, stage_state, assessment, reason, discomfort_flags)
         result = _advance(state, buffer)
         if "next_step" in result:
             result["next_step"] = (
@@ -1108,8 +1197,12 @@ def _basic_internal_plan(result_json: str) -> str:
 
 def run_tool(state: dict, name: str, args: dict) -> str:
     log.info("tool call: %s(%s)", name, json.dumps(args, ensure_ascii=False))
+    if name != "report_crisis" and crisis.active(state):
+        return crisis.HOLD_RESULT  # 위기 중에는 어떤 툴도 다음 질문이나 종료 안내를 돌려주지 않는다
     try:
-        if name == "start_call":
+        if name == "report_crisis":
+            result = report_crisis(state, **args)
+        elif name == "start_call":
             result = start_call(state)
         elif name == "check_in":
             result = check_in(state, **args)

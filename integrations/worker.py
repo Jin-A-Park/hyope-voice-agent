@@ -5,11 +5,14 @@ import hashlib
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
+
+from integrations import sms
 
 load_dotenv()
 
@@ -29,7 +32,134 @@ SPRING_BASE_URL = os.environ.get("SPRING_BASE_URL", "http://localhost:8080")
 
 
 def process_once() -> int:
-    return process_call_results_once()
+    return process_alerts_once() + process_call_results_once()
+
+
+# --------------------------------------------------------------------------
+# 위기 알림 — brain.file_crisis_alert가 남긴 줄을 담당자 문자 / Spring 대시보드 / 보호자 문자로 보낸다.
+# * 통화 결과 전송(채점까지 수십 초 걸릴 수 있음)에 막히지 않도록 run_alerts_forever가 별도 스레드에서 돈다.
+# * 한 경로가 실패해도 나머지는 보내고, 실패한 경로만 다시 시도한다. 결과는 deliveries.jsonl에 남는다.
+# --------------------------------------------------------------------------
+
+CRISIS_ALERT_INBOX = RUNTIME_DIR / "alerts" / "inbox.jsonl"
+CRISIS_DELIVERIES_FILE = RUNTIME_DIR / "alerts" / "deliveries.jsonl"
+ALERT_POLL_SECONDS = 1
+ALERT_MAX_RETRY_AGE = 24 * 3600.0
+ALERT_BACKOFF_MAX = 60.0
+_ALERT_HOTLINE = {
+    "suicide": "자살예방상담 109, 응급 119",
+    "medical": "응급 119",
+    "abuse": "위험 112, 신고·상담 1577-1389",
+}
+_alert_retry: dict[tuple[str, str], dict] = {}  # (알림 id, 경로) -> {"attempts", "next_at"}
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    items = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            items.append(json.loads(line))
+        except ValueError:
+            if line.strip():
+                log.error("깨진 줄을 건너뜀: %s", path.name)
+    return items
+
+
+def _record_delivery(alert_id: str, channel: str, result: str, **extra) -> None:
+    CRISIS_DELIVERIES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with CRISIS_DELIVERIES_FILE.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"id": alert_id, "channel": channel, "result": result, "at": time.time(), **extra},
+                           ensure_ascii=False) + "\n")
+
+
+def _digits(phone: str | None) -> str:
+    return "".join(c for c in phone or "" if c.isdigit())
+
+
+def _alert_staff(alert: dict, done: dict) -> tuple[str, dict]:
+    phone = _digits(os.environ.get("STAFF_ALERT_PHONE_NUMBER"))
+    if not phone:
+        raise RuntimeError("STAFF_ALERT_PHONE_NUMBER가 없어 담당자에게 알릴 수 없다")
+    sms.send_alert_sms(phone, sms.staff_alert_body(
+        alert["recipient_id"], alert["signal"].split(":")[0], alert["id"], _ALERT_HOTLINE[alert["type"]]))
+    return "sent", {}
+
+
+def _alert_spring(alert: dict, done: dict) -> tuple[str, dict]:
+    resp = requests.post(
+        f"{SPRING_BASE_URL}/internal/emergency-alerts",
+        json={"recipient_id": alert["recipient_id"], "signal": alert["signal"], "severity": "high",
+              "logic_data": {}, "filed_at": alert["filed_at"]},
+        headers={"X-API-KEY": os.environ.get("INTERNAL_API_KEY", "")},
+        timeout=10.0,
+    )
+    resp.raise_for_status()
+    # 보호자가 위급 알림을 꺼 두면 Spring이 번호를 돌려주지 않는다 — 그때는 문자도 보내지 않는다.
+    return "sent", {"guardian_phone_number": resp.json().get("guardian_phone_number")}
+
+
+def _alert_guardian(alert: dict, done: dict) -> tuple[str, dict]:
+    spring = done.get("spring")
+    if spring is not None and spring["result"] == "sent":
+        phone = _digits(spring.get("guardian_phone_number"))
+        if not phone:
+            return "opted_out", {}
+    else:  # Spring이 안 되면 기다리지 않고 통화 시작 때 받은 번호로 바로 보낸다
+        phone = _digits(alert.get("guardian_phone_number"))
+        if not phone:
+            raise RuntimeError("보호자 번호가 없다")
+    sms.send_alert_sms(phone, sms.guardian_alert_body(
+        alert["recipient_name"], alert["signal"], _ALERT_HOTLINE[alert["type"]]))
+    return "sent", {}
+
+
+_ALERT_CHANNELS = {
+    "staff": (("staff_sms", _alert_staff),),
+    # 순서가 중요하다: 보호자 문자는 Spring 응답(수신 거부 여부)을 보고 보낸다.
+    "family": (("staff_sms", _alert_staff), ("spring", _alert_spring), ("guardian_sms", _alert_guardian)),
+}
+
+
+def process_alerts_once() -> int:
+    delivered: dict[str, dict] = {}
+    for d in _read_jsonl(CRISIS_DELIVERIES_FILE):
+        delivered.setdefault(d["id"], {})[d["channel"]] = d
+    handled = 0
+    for alert in _read_jsonl(CRISIS_ALERT_INBOX):
+        done = delivered.setdefault(alert["id"], {})
+        for channel, send in _ALERT_CHANNELS[alert["audience"]]:
+            key, now = (alert["id"], channel), time.time()
+            if channel in done or now < _alert_retry.get(key, {"next_at": 0})["next_at"]:
+                continue
+            try:
+                result, extra = send(alert, done)
+            except Exception as e:
+                st = _alert_retry.setdefault(key, {"attempts": 0, "next_at": 0})
+                st["attempts"] += 1
+                st["next_at"] = now + min(2.0 ** st["attempts"], ALERT_BACKOFF_MAX)
+                log.error("위기 알림 %s: %s 실패(%d번째): %s", alert["id"], channel, st["attempts"], _describe_error(e))
+                if _is_permanent_failure(e) or now - alert["filed_at"] >= ALERT_MAX_RETRY_AGE:
+                    _record_delivery(alert["id"], channel, "failed", error=_describe_error(e))
+                    done[channel] = {"result": "failed"}
+                continue
+            _record_delivery(alert["id"], channel, result, **extra)
+            done[channel] = {"result": result, **extra}
+            _alert_retry.pop(key, None)
+            handled += 1
+    return handled
+
+
+def run_alerts_forever() -> None:
+    if not _digits(os.environ.get("STAFF_ALERT_PHONE_NUMBER")):
+        log.error("STAFF_ALERT_PHONE_NUMBER가 없다 — 학대 의심 신호를 받을 사람이 없는 상태다")
+    while True:
+        try:
+            process_alerts_once()
+        except Exception:
+            log.exception("위기 알림 처리 중 오류")
+        time.sleep(ALERT_POLL_SECONDS)
 
 
 # --------------------------------------------------------------------------
@@ -205,6 +335,10 @@ def push_call_result(entry: dict) -> None:
     full_summary = entry.get("summary_sms_text")
     if full_summary:
         assessment["summary"] = full_summary
+    if entry["emergencies"]:
+        # 채점 서비스가 꺼져 있거나 점수가 낮게 나와도 위기 통화가 '관찰'로 저장되면 안 된다.
+        assessment["overall_risk"] = max(assessment["overall_risk"], 7.5)
+        assessment["risk_level"] = "HIGH"
     payload = {
         "recipient_id": entry["recipient_id"],
         "call_log": entry["call_log"],
@@ -271,7 +405,7 @@ def run_forever() -> None:
     # runtime/ 아래 파일을 server.py와 그대로 공유) — CLI로 별도 실행할 때는 main()이 이걸 부른다.
     log.info("watching %s (Ctrl-C to stop)", CALL_RESULT_OUTBOX)
     while True:
-        process_once()
+        process_call_results_once()
         time.sleep(POLL_SECONDS)
 
 
@@ -285,6 +419,7 @@ def main() -> None:
         log.info("done: %d item(s) processed", n)
         return
 
+    threading.Thread(target=run_alerts_forever, daemon=True).start()
     run_forever()
 
 

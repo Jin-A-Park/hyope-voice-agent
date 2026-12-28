@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from agent import stages, tools
+from agent import crisis, stages, tools
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -25,6 +25,8 @@ CALL_RESULT_OUTBOX = RUNTIME_DIR / "call_results" / "outbox.jsonl" # 통화 종�
 # 텍스트 파일로 남긴다. guardian_phone_number가 없거나 SMS 인증정보가 없어도(로컬 개발 환경)
 # 요약 내용 자체는 항상 눈으로 확인할 수 있게 하기 위한 디버그 산출물 — Spring/worker.py와 무관.
 CALL_SUMMARIES_DIR = RUNTIME_DIR / "call_summaries"
+CRISIS_ALERT_INBOX = RUNTIME_DIR / "alerts" / "inbox.jsonl"      # 위기 감지 즉시 한 줄 추가 (worker.py가 발송)
+CRISIS_RECORDS_FILE = RUNTIME_DIR / "alerts" / "records.jsonl"   # 위기 문장/답변/안내 내용 — 팀 확인용, 밖으로 안 보낸다
 
 def spring_timestamp(dt: datetime | None = None) -> str:
     # * Spring의 LocalDateTime과 맞는 tz 없는 ISO-8601 문자열(예: "2026-06-18T10:00:00").
@@ -50,7 +52,8 @@ def new_call_state(call_id: str, profile: dict | None) -> dict:
         "item_judgments": {},     # question_id -> {"judgment", "reason"}, filled by check_in — 문항
                                    # 단위라 "medication_entry"/"meal_entry"처럼 같은 스테이지 안 문항이
                                    # 여럿이어도 서로 안 덮어씀. serve/assess.py의 복약/식사 이행 판단용.
-        "emergencies": [],        # [{"stage", "severity", "flagged_at"}, ...], filled by check_in(discomfort spawn, severity=high)
+        "emergencies": [],        # agent/crisis.py의 open_crisis가 채운다. 문장이 들어 있어 그대로 내보내면 안 된다(family_view 참고)
+        "_crisis_active": None,   # 지금 진행 중인 위기 대응 절차("suicide"/"medical"/"abuse")
         "profile_updates": [],    # [{"action","kind","text"|"hobby_name"|"event_id","reason"}, ...] — filled by
                                    # update_recipient_profile, pushed to Spring at call end, next-call-only
         "call_log_entries": [],   # [{"sequence","question","answer","asked_at"}, ...] for Spring's call_log_entries
@@ -85,6 +88,32 @@ def _write_call_summary_debug_file(
     (CALL_SUMMARIES_DIR / f"{cr_id}.txt").write_text(header + summary_sms_text, encoding="utf-8")
 
 
+def _append_jsonl(path: Path, item: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+
+def file_crisis_alert(state: dict, record: dict) -> None:
+    # * 통화가 끝나기를 기다리지 않고 바로 남긴다 — 발송은 worker.py의 알림 스레드가 한다.
+    metadata = state.get("_metadata") or {}
+    profile = metadata.get("profile") or {}
+    signal = f"{crisis.LABEL[record['type']]} 신호"
+    if record["audience"] == "family" and profile.get("share_crisis_quotes") is True:
+        signal += f": {record['sentence']}"
+    alert = {
+        "id": f"CA-{uuid.uuid4().hex[:12]}",
+        "recipient_id": metadata.get("recipient_id"),
+        "recipient_name": profile.get("recipient_name") or "대상자",
+        "guardian_phone_number": profile.get("guardian_phone_number") if record["audience"] == "family" else None,
+        "type": record["type"], "audience": record["audience"], "signal": signal, "filed_at": time.time(),
+    }
+    record["alert_id"] = alert["id"]
+    if alert["recipient_id"] is None:
+        return  # 브라우저 데모 — 실제 어르신이 아니므로 아무에게도 알리지 않는다
+    _append_jsonl(CRISIS_ALERT_INBOX, alert)
+
+
 def write_call_result_outbox(state: dict, status: str) -> dict | None:
     # * Spring 전송용 원본 데이터를 로컬에 남긴다(실제 POST는 worker.py가 폴링) — recipient_id가
     # * 없는 브라우저 데모는 Spring 아웃박스(아래 CALL_RESULT_OUTBOX 파일)는 건너뛰지만, 로컬
@@ -104,6 +133,11 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
     metadata = state.get("_metadata") or {}
     recipient_id = metadata.get("recipient_id")
 
+    for record in state["emergencies"]:
+        _append_jsonl(CRISIS_RECORDS_FILE, {
+            "recipient_id": recipient_id, "ended_at": spring_timestamp(), **record,
+        })
+
     # 통화가 조기 종료(어르신이 먼저 끊음, 위급상황 등)되면 일부 스테이지는 아예 못 다룰 수
     # 있다 — completed가 아닌 스테이지를 "미확인"으로 남겨 Spring/프론트까지 흘려보낸다
     # (채점엔 반영 안 함, 사람이 보고 판단하라는 표시 용도).
@@ -116,6 +150,9 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
     # 카테고리(HEALTH/DEPRESSION)의 겸용 스크리닝 문항이 문제없음으로 끝났다면 "못 물어봤다"가
     # 아니라 "간접 스크리닝에서 이상 없었다"는 뜻이다 — serve/Spring으로 나가기 직전에 반영한다.
     tools.backfill_implicit_screening(state["logic_data"])
+
+    # 여기서부터 아래는 전부 가족에게 나가는 내용이다 — state를 직접 읽지 말고 view만 쓴다.
+    view = crisis.family_view(state)
 
     # 통화 종료 시 보호자에게 보낼 요약 — 보호자 전화번호는 통화 시작 시 Spring이 넘겨준 profile에
     # 실려 온다(check_external_api_necessity가 이미 같은 profile에서 address를 읽는 것과 동일한
@@ -132,11 +169,13 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
     # SMS 본문에 그대로 실으면 ClawOps의 200바이트 제한(clawops.BadRequestError)에 걸려 아예
     # 발송이 거부된다(실제 통화에서 발견됨). SMS엔 build_call_summary_highlights()가 만드는
     # 압축판(문제있음류 카테고리 라벨만 나열)만 싣는다.
-    full_summary_text = tools.build_call_summary_text(state["logic_data"], buffer, metadata.get("profile") or {})
-    profile_updates_text = tools.build_profile_updates_text(state["profile_updates"])
+    full_summary_text = tools.build_call_summary_text(view["logic_data"], buffer, metadata.get("profile") or {})
+    profile_updates_text = tools.build_profile_updates_text(view["profile_updates"])
     if profile_updates_text:
         full_summary_text += "\n\n[근황/취미 업데이트]\n" + profile_updates_text
-    sms_highlights = tools.build_call_summary_highlights(state["logic_data"])
+    sms_highlights = tools.build_call_summary_highlights(view["logic_data"])
+    if view["summary"] is not None:
+        full_summary_text = sms_highlights = view["summary"]
 
     cr_id = f"CR-{uuid.uuid4().hex[:12]}"  # worker.py의 처리완료 원장(ledger) 키 — 요약 디버그 파일명도 같이 씀
     _write_call_summary_debug_file(cr_id, recipient_id, recipient_name, guardian_phone_number, full_summary_text)
@@ -164,11 +203,11 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
                 "ended_at": spring_timestamp(),
                 "status": status,
             },
-            "call_log_entries": state["call_log_entries"],
-            "logic_data": state["logic_data"],
-            "item_judgments": state.get("item_judgments") or {},
-            "emergencies": state["emergencies"],
-            "profile_updates": state["profile_updates"],
+            "call_log_entries": view["call_log_entries"],
+            "logic_data": view["logic_data"],
+            "item_judgments": view["item_judgments"],
+            "emergencies": view["emergencies"],
+            "profile_updates": view["profile_updates"],
             "incomplete_categories": incomplete_categories,
             "unresolved_questions": state.get("_unresolved_questions") or [],
             "guardian_phone_number": guardian_phone_number,
