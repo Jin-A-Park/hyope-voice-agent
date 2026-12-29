@@ -72,6 +72,9 @@ cp .env.example .env   # 필수/선택 값 채우기
 uvicorn server:app --reload --port 8000
 ```
 
+브라우저 데모는 기본으로 꺼져 있다. `.env`에 `ENABLE_BROWSER_DEMO=true`와 `BROWSER_DEMO_TOKEN`을 모두 넣고
+서버를 다시 켠 뒤, 데모 페이지에 같은 토큰을 입력한다. 토큰이 비어 있으면 켜지지 않는다.
+
 브라우저 데모: `http://localhost:8000/`(`static/index.html`)에서 `/ws/browser`로 마이크 테스트 가능
 (ClawOps/전화 없이 모델·질문은행만 확인).
 
@@ -80,6 +83,13 @@ uvicorn server:app --reload --port 8000
 
 ```bash
 python -m integrations.worker --once
+```
+
+테스트(외부 호출 없음, Python 3.13 이상):
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
 ## 환경 변수
@@ -93,8 +103,8 @@ python -m integrations.worker --once
 
 | Method | Path | 용도 |
 |---|---|---|
-| WS | `/ws/browser` | 브라우저 마이크로 모델 테스트(전화 없이) |
-| WS | `/ws/call-stream` | ClawOps가 실제 전화 오디오를 중계하는 경로 |
+| WS | `/ws/browser` | 브라우저 마이크로 모델 테스트(전화 없이, 기본 꺼짐·토큰 필요) |
+| WS | `/ws/call-stream` | ClawOps가 실제 전화 오디오를 중계하는 경로(발신 때 등록한 callId만 허용) |
 | POST | `/call` | Spring → 발신 트리거(`X-API-KEY`) |
 | POST | `/voiceml/answer` | ClawOps가 전화 연결 시 부르는 웹훅(서명 검증) |
 | POST | `/webhooks/status` | ClawOps 통화 상태 콜백(연결 안 됨/끊김 등) |

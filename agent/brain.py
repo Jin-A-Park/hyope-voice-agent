@@ -36,7 +36,7 @@ def _default_profile() -> dict:
     # * 어르신 히스토리가 아직 없을 경우, 빈 파일 경로 초기화
 
     path = ROOT / "static" / "recipient_profile.json"
-    return json.loads(path.read_text()) if path.exists() else {}
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 def new_call_state(call_id: str, profile: dict | None) -> dict:
     # * 한 통화의 상태 — 웹소켓 연결 동안만 존재한다. 스테이지 상태머신 자체(_stage_buffer)는
@@ -155,7 +155,7 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
         return summary_for_sms  # 브라우저 데모/테스트 — Spring 아웃박스는 여기서 스킵(디버그 파일은 이미 위에서 남겼음)
 
     CALL_RESULT_OUTBOX.parent.mkdir(parents=True, exist_ok=True)
-    with open(CALL_RESULT_OUTBOX, "a") as f:
+    with open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "id": cr_id,
             "recipient_id": recipient_id,
@@ -188,7 +188,7 @@ def write_minimal_call_result(recipient_id, status: str) -> None:
 
     now = spring_timestamp()
     CALL_RESULT_OUTBOX.parent.mkdir(parents=True, exist_ok=True)
-    with open(CALL_RESULT_OUTBOX, "a") as f:
+    with open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "id": f"CR-{uuid.uuid4().hex[:12]}",
             "recipient_id": recipient_id,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -66,7 +67,7 @@ def compute_assessment(call_log_entries: list, logic_data: dict, emergencies: li
     호출부가 outbox entry(brain.py가 통화 흐름 기준으로 낸 값)로 대체하게 한다.
 
     여기는 통화가 끝난 뒤 worker가 폴링하며 도는 경로라 지연에 여유가 있다.
-    실패하면 예외를 그대로 올려 push_call_result가 재시도하게 둔다 —
+    실패하면 예외를 그대로 올려 process_call_results_once가 재시도/포기를 판단하게 둔다 —
     placeholder를 Spring에 보내고 처리완료로 찍어버리면 그 통화의 진짜 점수는
     영영 못 만든다.
     """
@@ -95,14 +96,70 @@ def compute_assessment(call_log_entries: list, logic_data: dict, emergencies: li
 
 def load_call_result_processed() -> set[str]:
     if CALL_RESULT_PROCESSED_FILE.exists():
-        return set(CALL_RESULT_PROCESSED_FILE.read_text().split())
+        return set(CALL_RESULT_PROCESSED_FILE.read_text(encoding="utf-8").split())
     return set()
 
 
 def mark_call_result_processed(entry_id: str) -> None:
     CALL_RESULT_PROCESSED_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with CALL_RESULT_PROCESSED_FILE.open("a") as f:
+    with CALL_RESULT_PROCESSED_FILE.open("a", encoding="utf-8") as f:
         f.write(entry_id + "\n")
+
+
+# --------------------------------------------------------------------------
+# 재시도 정책
+# * 예전엔 어떤 예외든 "다음 폴링에 재시도"였다 — 그래서 몇 번을 보내도 똑같이 실패하는 요청
+# * (Spring 400: 필수값 누락/형식 오류, outbox 항목의 키 누락 등)이 2초마다 영원히 반복됐다.
+# * 이제 실패를 둘로 나눈다:
+# *   - 일시적 실패(연결 오류, 타임아웃, 5xx, 408/429): 지수 백오프로 재시도하되, 통화 결과가
+# *     기록된 지 CALL_RESULT_MAX_RETRY_AGE가 지나면 포기한다(서버가 계속 500을 내는 경우 대비).
+# *   - 영구적 실패(그 외 4xx, 항목 데이터 오류): 재시도하지 않는다.
+# * 포기한 항목은 버리지 않고 failed.jsonl에 원본 + 오류 내용을 남긴 뒤 처리완료로 넘긴다 —
+# * 원인을 고친 뒤 그 줄을 outbox에 다시 넣으면(id를 processed.txt에서 빼고) 재전송된다.
+# * 빈 값을 임의로 채워서 억지로 통과시키지 않는다 — 잘못된 데이터가 저장되는 것보다
+# * 저장이 안 되고 실패 기록에 남는 쪽이 낫다.
+# --------------------------------------------------------------------------
+CALL_RESULT_FAILED_FILE = RUNTIME_DIR / "call_results" / "failed.jsonl"
+CALL_RESULT_MAX_RETRY_AGE = float(os.environ.get("CALL_RESULT_MAX_RETRY_AGE", str(24 * 3600)))  # 초
+RETRY_BACKOFF_MAX = 300.0  # 백오프 상한(초) — 2, 4, 8, … 최대 5분 간격
+_TRANSIENT_HTTP_STATUS = {408, 429}
+
+# 일시적 실패 항목의 메모리 상태: id -> {"attempts", "next_at", "first_seen"}.
+# * 재시작하면 초기화되지만, 포기 기준은 항목 자체의 filed_at(파일에 남음)이라 재시작해도
+# * 하루가 지난 항목은 결국 포기된다.
+_retry_state: dict[str, dict] = {}
+
+
+def _is_permanent_failure(exc: Exception) -> bool:
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        status = exc.response.status_code
+        return 400 <= status < 500 and status not in _TRANSIENT_HTTP_STATUS
+    # 항목 자체가 깨진 경우(키 누락, 타입 오류) — 다시 보내도 똑같이 실패한다.
+    return isinstance(exc, (KeyError, TypeError))
+
+
+def _describe_error(exc: Exception) -> str:
+    text = f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        body = (exc.response.text or "")[:500]
+        if body:
+            text += f" | response body: {body}"
+    return text
+
+
+def record_call_result_failure(entry_id: str, reason: str, error: str, entry: dict | None = None, raw_line: str | None = None) -> None:
+    CALL_RESULT_FAILED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with CALL_RESULT_FAILED_FILE.open("a", encoding="utf-8") as f:
+        f.write(json.dumps({
+            "id": entry_id,
+            "reason": reason,          # permanent | retry_age_exceeded | corrupt_line
+            "error": error,
+            "failed_at": time.time(),
+            "entry": entry,
+            "raw_line": raw_line,
+        }, ensure_ascii=False) + "\n")
+    mark_call_result_processed(entry_id)
+    _retry_state.pop(entry_id, None)
 
 
 def pending_call_results() -> list[dict]:
@@ -110,11 +167,22 @@ def pending_call_results() -> list[dict]:
         return []
     processed = load_call_result_processed()
     entries = []
-    for line in CALL_RESULT_OUTBOX.read_text().splitlines():
+    for line in CALL_RESULT_OUTBOX.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
-        entry = json.loads(line)
-        if entry["id"] not in processed:
+        # * 깨진 줄 하나 때문에 예외가 나면 그 뒤의 모든 통화 결과 전송이 막힌다 —
+        # * 그 줄만 실패 기록으로 옮기고 나머지는 계속 처리한다.
+        try:
+            entry = json.loads(line)
+            entry_id = entry["id"]
+        except (ValueError, KeyError, TypeError) as e:
+            bad_id = "BAD-" + hashlib.sha1(line.encode("utf-8")).hexdigest()[:12]
+            if bad_id not in processed:
+                log.error("corrupt outbox line skipped (%s): %s", bad_id, e)
+                record_call_result_failure(bad_id, "corrupt_line", f"{type(e).__name__}: {e}", raw_line=line)
+                processed.add(bad_id)
+            continue
+        if entry_id not in processed:
             entries.append(entry)
     return entries
 
@@ -162,14 +230,39 @@ def process_call_results_once() -> int:
     # * 영영 안 나가는 문제가 있었다 — 통화 결과를 Spring에 올리는 것과 보호자에게 SMS를 보내는 건
     # * 서로 무관한 일이라 분리했다.
     handled = 0
+    now = time.time()
     for entry in pending_call_results():
-        log.info("new call result: %s (recipient_id=%s)", entry["id"], entry["recipient_id"])
+        entry_id = entry["id"]
+        st = _retry_state.get(entry_id)
+        if st and now < st["next_at"]:
+            continue  # 백오프 대기 중
+        log.info("call result: %s (recipient_id=%s)%s", entry_id, entry.get("recipient_id"),
+                 f" — retry #{st['attempts']}" if st else "")
         try:
             push_call_result(entry)
-            mark_call_result_processed(entry["id"])   # ledger advances ONLY on success
-            handled += 1
-        except Exception:
-            log.exception("failed to push call result %s — will retry next poll", entry["id"])
+        except Exception as e:
+            err = _describe_error(e)
+            if _is_permanent_failure(e):
+                log.error("call result %s rejected permanently — moved to %s: %s",
+                          entry_id, CALL_RESULT_FAILED_FILE.name, err)
+                record_call_result_failure(entry_id, "permanent", err, entry=entry)
+                continue
+            st = _retry_state.setdefault(entry_id, {"attempts": 0, "first_seen": now})
+            st["attempts"] += 1
+            filed_at = entry.get("filed_at") or st["first_seen"]
+            if now - filed_at >= CALL_RESULT_MAX_RETRY_AGE:
+                log.error("call result %s still failing after %.0fs (%d attempts) — giving up, moved to %s: %s",
+                          entry_id, now - filed_at, st["attempts"], CALL_RESULT_FAILED_FILE.name, err)
+                record_call_result_failure(entry_id, "retry_age_exceeded", err, entry=entry)
+                continue
+            delay = min(POLL_SECONDS * 2 ** (st["attempts"] - 1), RETRY_BACKOFF_MAX)
+            st["next_at"] = now + delay
+            log.warning("call result %s failed (transient, attempt %d) — retry in %.0fs: %s",
+                        entry_id, st["attempts"], delay, err)
+            continue
+        mark_call_result_processed(entry_id)   # ledger advances ONLY on success
+        _retry_state.pop(entry_id, None)
+        handled += 1
     return handled
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ from fastapi import (
 )
 from fastapi.staticfiles import StaticFiles
 
-from agent import brain, prompts, tools as agent_tools
+from agent import brain, prompts, stages, tools as agent_tools
 from integrations import dispatch, sms, worker
 from sinks import OutputSink, BrowserSink, CallSink, call_media_rms, call_media_to_pcm24k
 
@@ -230,7 +231,7 @@ FILLER_CLIPS: list[str] = []
 _fillers_dir = ROOT / "static" / "fillers"
 if _fillers_dir.exists():
     for _p in sorted(_fillers_dir.glob("*.b64")):
-        FILLER_CLIPS.append(_p.read_text().strip())
+        FILLER_CLIPS.append(_p.read_text(encoding="utf-8").strip())
 
 FILLER_DELAY_S = 0.45  # 이 안에 모델의 진짜 응답 오디오가 안 오면 필러를 재생한다
 
@@ -571,6 +572,44 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
 # ws endpoint
 # --------------------------------------------------------------------------
 
+WS_HANDSHAKE_TIMEOUT_S = 10.0  # 이 안에 인증(init/start)을 못 마친 접속은 끊는다
+_WS_POLICY_VIOLATION = 1008
+
+
+def browser_demo_token() -> str | None:
+    # * 브라우저 데모는 기본으로 꺼져 있다. ENABLE_BROWSER_DEMO=true이고 BROWSER_DEMO_TOKEN도 있어야 켜진다 —
+    # * 토큰을 빠뜨리면 무인증으로 열리는 게 아니라 꺼진 채로 남는다.
+    if os.environ.get("ENABLE_BROWSER_DEMO", "false").strip().lower() != "true":
+        return None
+    return os.environ.get("BROWSER_DEMO_TOKEN", "").strip() or None
+
+
+def _token_matches(given: object, expected: str) -> bool:
+    return isinstance(given, str) and hmac.compare_digest(given.encode("utf-8"), expected.encode("utf-8"))
+
+
+async def _receive_browser_init(client_ws: WebSocket, expected_token: str) -> dict | None:
+    # * 첫 메시지(init)의 토큰까지 확인된 경우에만 init을 돌려준다. 토큰은 접속 로그에 남지 않도록
+    # * URL이 아니라 메시지 본문으로 받는다.
+    try:
+        init = await asyncio.wait_for(client_ws.receive_json(), timeout=WS_HANDSHAKE_TIMEOUT_S)
+    except (asyncio.TimeoutError, ValueError, KeyError):
+        return None
+    if not isinstance(init, dict) or not _token_matches(init.get("token"), expected_token):
+        return None
+    return init
+
+
+async def _receive_call_start(client_ws: WebSocket) -> str | None:
+    # * start 이벤트의 callId를 돌려준다. start도 오기 전에 끊겼으면 None.
+    while True:
+        event = await client_ws.receive_json()
+        if event.get("event") == "start":
+            return event["start"]["callId"]
+        if event.get("event") == "stop":
+            return None
+        # connected 등은 무시하고 start를 계속 기다린다.
+
 async def _send_call_summary_sms(summary: dict | None, session_id: str) -> None:
     # * brain.write_call_result_outbox()가 돌려준 요약을 통화 종료 즉시 보호자에게 보낸다 —
     # * send_resource_sms(도움처 안내 문자)와 동일하게 Spring/worker.py 왕복 없이 바로 나간다.
@@ -590,13 +629,25 @@ async def _send_call_summary_sms(summary: dict | None, session_id: str) -> None:
 async def browser_ws(client_ws: WebSocket) -> None:
     # * 브라우저 데모용 엔드포인트 — 메인 서버 트리거 없이, 프론트 폼에서 받은 profile로 통화 세션을 연다.
 
+    expected_token = browser_demo_token()
+    if expected_token is None:
+        await client_ws.close(code=_WS_POLICY_VIOLATION)  # accept 전이라 핸드셰이크 자체가 거절된다
+        return
+
     await client_ws.accept()
     session_id = f"session-{uuid.uuid4().hex[:8]}"  # 로그 상관관계용 id — 조회 용도로 쓰이진 않는다
 
-    # 프론트(index.html)가 오디오 스트리밍 시작 전 {"type":"init", "phone_number", "profile"}를
+    # 프론트(index.html)가 오디오 스트리밍 시작 전 {"type":"init", "token", "phone_number", "profile"}를
     # 먼저 보낸다 — 실통화에서 PENDING_CALL_METADATA로 받는 것과 같은 모양이라, address 기반
     # 지오코딩/SMS 발송/취미·근황 카테고리까지 전화와 동일한 코드 경로로 테스트할 수 있다.
-    init = await client_ws.receive_json()
+    try:
+        init = await _receive_browser_init(client_ws, expected_token)
+    except WebSocketDisconnect:
+        return
+    if init is None:
+        log.warning("browser demo rejected: %s", session_id)
+        await client_ws.close(code=_WS_POLICY_VIOLATION)
+        return
     profile = init.get("profile") or None
     state = brain.new_call_state(session_id, profile)
     state["_call_started_at"] = brain.spring_timestamp()
@@ -659,6 +710,7 @@ async def browser_ws(client_ws: WebSocket) -> None:
         except Exception:
             pass
     finally:
+        stages.release_buffer(session_id)
         # 브라우저 데모는 recipient_id가 없어 Spring 아웃박스 기록은 call_stream_ws(실제 전화)
         # 경로에서만 한다 — 하지만 로컬 테스트용 요약 디버그 파일(runtime/call_summaries/)은
         # recipient_id 없이도 write_call_result_outbox가 남기므로 여기서도 호출한다.
@@ -688,17 +740,22 @@ async def call_stream_ws(client_ws: WebSocket) -> None:
     state: dict | None = None
     try:
         # profile은 phone call start 이벤트(callId)로만 꺼낼 수 있어, xAI 세션을 열기 전에 그것부터 받는다.
-        call_id = None
-        metadata: dict = {}
-        while True:
-            event = await client_ws.receive_json()
-            if event.get("event") == "start":
-                call_id = event["start"]["callId"]
-                metadata = PENDING_CALL_METADATA.pop(call_id, {})
-                break
-            if event.get("event") == "stop":  # start도 오기 전에 끊긴 경우
-                return
-            # connected 등은 무시하고 start를 계속 기다린다.
+        try:
+            call_id = await asyncio.wait_for(_receive_call_start(client_ws), timeout=WS_HANDSHAKE_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            log.warning("phone call %s: start 이벤트가 오지 않아 접속을 끊는다", session_id)
+            await client_ws.close(code=_WS_POLICY_VIOLATION)
+            return
+        if call_id is None:
+            return
+
+        # 우리가 직접 발신하며 등록해 둔 통화만 받는다(_place_call 참고). pop이라 같은 callId로 다시
+        # 접속해도 거절된다.
+        metadata = PENDING_CALL_METADATA.pop(call_id, None)
+        if metadata is None:
+            log.warning("phone call %s: 등록되지 않은 callId라 접속을 끊는다", session_id)
+            await client_ws.close(code=_WS_POLICY_VIOLATION)
+            return
 
         state = brain.new_call_state(call_id, metadata.get("profile"))
         state["_call_id"] = call_id
@@ -767,6 +824,7 @@ async def call_stream_ws(client_ws: WebSocket) -> None:
         log.exception("phone call %s failed", session_id)
     finally:
         if state is not None:
+            stages.release_buffer(state["_stage_buffer"].call_id)
             call_id = state.get("_call_id")
             if call_id:
                 # Stream 종료가 PSTN 통화 종료를 보장하는지 문서상 불명확 — REST로 명시 종료.
@@ -857,6 +915,7 @@ _CALL_TERMINAL_STATUSES = {"completed", "busy", "no-answer", "failed", "canceled
 _CALL_STATUS_TO_SPRING = {
     "no-answer": "MISSED", "busy": "MISSED", "canceled": "MISSED", "rejected": "MISSED",
     "failed": "FAILED",
+    "completed": "MISSED",  # 스트림 연결 없이 끝난 경우만 해당(webhooks_status 참고)
 }
 
 @app.post("/webhooks/status")
@@ -875,6 +934,9 @@ async def webhooks_status(request: Request, x_signature: str | None = Header(def
     )
     if call_status in _CALL_TERMINAL_STATUSES:
         metadata = PENDING_CALL_METADATA.pop(call_id, None)
+        # metadata가 아직 남아 있다 = 스트림이 한 번도 연결되지 않았다. 그런데 completed로 끝났으면
+        # 음성사서함 등이 받은 통화이므로 부재중으로 남긴다. 실제로 대화한 통화는 스트림이 시작될 때
+        # metadata를 이미 꺼내 가서 여기서 중복 기록되지 않는다.
         spring_status = _CALL_STATUS_TO_SPRING.get(call_status)
         if metadata and spring_status and metadata.get("recipient_id") is not None:
             brain.write_minimal_call_result(metadata["recipient_id"], spring_status)
@@ -882,4 +944,6 @@ async def webhooks_status(request: Request, x_signature: str | None = Header(def
     return Response(status_code=204)
 
 # static/index.html을 /에 서빙 — /ws/browser 등 다른 라우트가 먼저 매치되도록 맨 마지막에 mount.
-app.mount("/", StaticFiles(directory=str(ROOT / "static"), html=True), name="static")
+# 데모가 꺼져 있으면 페이지와 질문은행 파일도 공개하지 않는다.
+if browser_demo_token() is not None:
+    app.mount("/", StaticFiles(directory=str(ROOT / "static"), html=True), name="static")
