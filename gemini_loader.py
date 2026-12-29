@@ -131,6 +131,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
     ending = False
     agent_text_parts: list[str] = []
     elder_text_parts: list[str] = []
+    state["_unsaved_answer"] = lambda: "".join(elder_text_parts)
     # 응답을 다 생성했다고(turnComplete) 상대가 그걸 다 "재생"했다는 보장은 없다 — end_call로
     # 끊기 직전 마지막 발화가 재생될 시간을 벌어주기 위해 이번 턴에서 보낸 오디오 바이트 수를
     # 세어둔다(Gemini 출력도 PCM16 24kHz mono = 초당 48000바이트).
@@ -201,13 +202,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                     if elder_text_parts:
                         elder_answer = "".join(elder_text_parts)
                         log.info("[%s] 어르신: %s", session_id, said(elder_answer))
-                        if state.get("_last_agent_utterance"):
-                            state["call_log_entries"].append({
-                                "sequence": len(state["call_log_entries"]) + 1,
-                                "question": state["_last_agent_utterance"],
-                                "answer": elder_answer,
-                                "asked_at": state.get("_last_agent_utterance_at") or brain.spring_timestamp(),
-                            })
+                        brain.add_entry(state, elder_answer)
                         elder_text_parts.clear()
                     joined = "".join(agent_text_parts)
                     log.info("[%s] gemini: %s", session_id, said(joined))

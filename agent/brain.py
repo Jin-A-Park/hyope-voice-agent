@@ -93,6 +93,29 @@ def _write_call_summary_debug_file(
     (CALL_SUMMARIES_DIR / f"{cr_id}.txt").write_text(header + summary_sms_text, encoding="utf-8")
 
 
+def add_entry(state: dict, answer: str) -> None:
+    # * 어르신의 답 하나를 기록한다. 아직 아무 질문도 나가지 않은 상태의 발화는 짝지을 게 없어 버린다.
+    question = state.get("_last_agent_utterance")
+    if not question or not answer.strip():
+        return
+    entry = {
+        "sequence": len(state["call_log_entries"]) + 1, "question": question, "answer": answer,
+        "asked_at": state.get("_last_agent_utterance_at") or spring_timestamp(),
+    }
+    areas = state.pop("_evidence_for", None)  # agent/tools.py가 이 답을 문제로 판정한 영역
+    if areas:
+        entry["evidence_for"] = areas
+    state["call_log_entries"].append(entry)
+
+
+def evidence_sentences(entries: list[dict]) -> list[dict]:
+    # * 대화 전체 대신 백엔드에 저장할, 판단 근거가 된 문장.
+    return [
+        {"kind": "GENERAL", "category": area, "sentence": e["answer"], "said_at": e["asked_at"]}
+        for e in entries for area in e.get("evidence_for", [])
+    ]
+
+
 def write_call_result_outbox(state: dict, status: str) -> dict | None:
     # * Spring 전송용 원본 데이터를 로컬에 남긴다(실제 POST는 worker.py가 폴링) — recipient_id가
     # * 없는 브라우저 데모는 Spring 아웃박스(아래 CALL_RESULT_OUTBOX 파일)는 건너뛰지만, 로컬
@@ -111,6 +134,10 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
 
     metadata = state.get("_metadata") or {}
     recipient_id = metadata.get("recipient_id")
+
+    unsaved_answer = state.pop("_unsaved_answer", None)  # 답하신 직후 전화가 끊기면 마지막 답이 남아 있다
+    if unsaved_answer:
+        add_entry(state, unsaved_answer())
 
     # 안 물은 영역은 '미실시'로, 물었어야 하는데 답을 못 얻은 영역은 따로 남겨 앱까지 보낸다.
     tools.mark_not_asked(state["logic_data"])
@@ -164,6 +191,7 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
                 "status": status,
             },
             "call_log_entries": state["call_log_entries"],
+            "evidence_sentences": evidence_sentences(state["call_log_entries"]),
             "logic_data": state["logic_data"],
             "item_judgments": state.get("item_judgments") or {},
             "emergencies": state["emergencies"],
