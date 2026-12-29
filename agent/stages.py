@@ -13,6 +13,7 @@ import random
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
+from agent.privacy import said
 
 log = logging.getLogger("tools")  # agent/tools.py의 [stage] picked 로그와 같은 스트림에 묶이도록 동일 이름 사용
 
@@ -241,7 +242,7 @@ class StageState:
     def mark_asked(self, q: QuestionCandidate) -> None:
         q.asked = True
         self.current_question = q
-        log.info("[question] selected: %s", json.dumps(dataclasses.asdict(q), ensure_ascii=False))
+        log.info("[question] selected: %s %s", q.id if not q.id.startswith(("hobby", "event")) else "personalized", said(q.text))
         if q.is_entry:
             # entry 변형 중 하나를 골라 물었으면 나머지 형제 변형은 이번 통화에서 다시 후보로 안
             # 나오게 asked=True로 같이 소진시킨다 — 안 그러면 다음 턴에 next_question()이 남은

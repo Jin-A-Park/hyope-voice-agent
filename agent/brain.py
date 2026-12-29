@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -15,8 +16,12 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from agent import stages, tools
+from agent.privacy import log_conversation
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# worker.py가 전송이 끝난 줄을 지우며 파일을 다시 쓰는 동안 새 결과가 끼어들어 사라지지 않게 한다.
+OUTBOX_LOCK = threading.Lock()
 
 # ? inbox/outbox부분 로직 검토 필요
 RUNTIME_DIR = ROOT / "runtime" # worker.py가 드레인하는 append 로그/원장류 임시 파일 전용 폴더
@@ -73,6 +78,9 @@ def _write_call_summary_debug_file(
     # * 로컬 테스트용 산출물 — Spring/ClawOps 연동 여부와 무관하게 통화가 끝날 때마다 요약 SMS
     # * 본문을 그대로 파일로 남긴다(runtime/call_summaries/CR-xxxx.txt). guardian_phone_number가
     # * 없어 실제로는 문자가 안 나가는 경우(로컬 개발 환경 등)에도 내용을 눈으로 확인할 수 있다.
+    # * 대화 내용이 담기므로 로컬에서 LOG_CONVERSATION=true로 켠 경우에만 만든다.
+    if not log_conversation():
+        return
     CALL_SUMMARIES_DIR.mkdir(parents=True, exist_ok=True)
     header = (
         f"call_result_id: {cr_id}\n"
@@ -155,7 +163,7 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
         return summary_for_sms  # 브라우저 데모/테스트 — Spring 아웃박스는 여기서 스킵(디버그 파일은 이미 위에서 남겼음)
 
     CALL_RESULT_OUTBOX.parent.mkdir(parents=True, exist_ok=True)
-    with open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
+    with OUTBOX_LOCK, open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "id": cr_id,
             "recipient_id": recipient_id,
@@ -188,7 +196,7 @@ def write_minimal_call_result(recipient_id, status: str) -> None:
 
     now = spring_timestamp()
     CALL_RESULT_OUTBOX.parent.mkdir(parents=True, exist_ok=True)
-    with open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
+    with OUTBOX_LOCK, open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "id": f"CR-{uuid.uuid4().hex[:12]}",
             "recipient_id": recipient_id,

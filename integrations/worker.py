@@ -11,6 +11,9 @@ from pathlib import Path
 import requests
 from dotenv import load_dotenv
 
+from agent.brain import OUTBOX_LOCK
+from agent.privacy import said
+
 load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -143,7 +146,9 @@ def _describe_error(exc: Exception) -> str:
     if isinstance(exc, requests.HTTPError) and exc.response is not None:
         body = (exc.response.text or "")[:500]
         if body:
-            text += f" | response body: {body}"
+            # 채점 서비스의 422 응답에는 보낸 대화가 그대로 들어 있을 수 있다. Spring 오류에는 없다.
+            from_spring = (exc.response.url or "").startswith(SPRING_BASE_URL)
+            text += f" | response body: {body if from_spring else said(body)}"
     return text
 
 
@@ -176,7 +181,7 @@ def pending_call_results() -> list[dict]:
             entry = json.loads(line)
             entry_id = entry["id"]
         except (ValueError, KeyError, TypeError) as e:
-            bad_id = "BAD-" + hashlib.sha1(line.encode("utf-8")).hexdigest()[:12]
+            bad_id = _bad_line_id(line)
             if bad_id not in processed:
                 log.error("corrupt outbox line skipped (%s): %s", bad_id, e)
                 record_call_result_failure(bad_id, "corrupt_line", f"{type(e).__name__}: {e}", raw_line=line)
@@ -185,6 +190,52 @@ def pending_call_results() -> list[dict]:
         if entry_id not in processed:
             entries.append(entry)
     return entries
+
+
+def _rewrite(path: Path, lines: list[str]) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def delete_old_transcripts() -> None:
+    # * 대화 전체는 전송이 끝나면 바로, 전송하지 못했어도 CALL_RESULT_MAX_RETRY_AGE가 지나면 지운다.
+    processed = load_call_result_processed()
+    if processed and CALL_RESULT_OUTBOX.exists():
+        with OUTBOX_LOCK:
+            lines = [x for x in CALL_RESULT_OUTBOX.read_text(encoding="utf-8").splitlines() if x.strip()]
+            left = [x for x in lines if _line_id(x) not in processed]
+            if len(left) < len(lines):
+                _rewrite(CALL_RESULT_OUTBOX, left)
+        _rewrite(CALL_RESULT_PROCESSED_FILE, [])  # outbox에서 줄이 사라졌으니 번호도 더 필요 없다
+
+    if CALL_RESULT_FAILED_FILE.exists():
+        lines = CALL_RESULT_FAILED_FILE.read_text(encoding="utf-8").splitlines()
+        kept = [_strip_if_old(x) for x in lines]
+        if kept != lines:
+            _rewrite(CALL_RESULT_FAILED_FILE, kept)
+
+
+def _line_id(line: str) -> str:
+    try:
+        return json.loads(line)["id"]
+    except (ValueError, KeyError, TypeError):
+        return _bad_line_id(line)
+
+
+def _bad_line_id(line: str) -> str:
+    return "BAD-" + hashlib.sha1(line.encode("utf-8")).hexdigest()[:12]
+
+
+def _strip_if_old(line: str) -> str:
+    # * 언제, 누구의 결과를 왜 못 보냈는지만 남기고 대화 내용은 뺀다.
+    item = json.loads(line)
+    entry = item.get("entry") or {}
+    if item.get("deleted") or time.time() - (entry.get("filed_at") or item["failed_at"]) < CALL_RESULT_MAX_RETRY_AGE:
+        return line
+    item["entry"] = {k: entry.get(k) for k in ("id", "recipient_id", "call_log", "filed_at")}
+    item["raw_line"], item["deleted"] = None, True
+    return json.dumps(item, ensure_ascii=False)
 
 
 def push_call_result(entry: dict) -> None:
@@ -206,6 +257,7 @@ def push_call_result(entry: dict) -> None:
     if full_summary:
         assessment["summary"] = full_summary
     payload = {
+        "result_id": entry["id"],  # 같은 결과를 다시 보내도 Spring이 한 번만 저장하게 한다
         "recipient_id": entry["recipient_id"],
         "call_log": entry["call_log"],
         "call_log_entries": entry["call_log_entries"],
@@ -263,6 +315,7 @@ def process_call_results_once() -> int:
         mark_call_result_processed(entry_id)   # ledger advances ONLY on success
         _retry_state.pop(entry_id, None)
         handled += 1
+    delete_old_transcripts()
     return handled
 
 

@@ -43,6 +43,7 @@ def external(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "verify_claw_signature", lambda *a: None)
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.test")
     monkeypatch.delenv("ENABLE_BROWSER_DEMO", raising=False)
+    monkeypatch.delenv("LOG_CONVERSATION", raising=False)
     monkeypatch.delenv("BROWSER_DEMO_TOKEN", raising=False)
 
     results = tmp_path / "call_results"
@@ -53,8 +54,10 @@ def external(monkeypatch, tmp_path):
     monkeypatch.setattr(worker, "CALL_RESULT_FAILED_FILE", results / "failed.jsonl")
     worker._retry_state.clear()
     server.PENDING_CALL_METADATA.clear()
+    server.SEEN_REQUEST_IDS.clear()
     stages.active_calls.clear()
     yield calls
     worker._retry_state.clear()
     server.PENDING_CALL_METADATA.clear()
+    server.SEEN_REQUEST_IDS.clear()
     stages.active_calls.clear()
