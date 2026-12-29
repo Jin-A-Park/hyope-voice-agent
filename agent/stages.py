@@ -82,6 +82,14 @@ DISCOMFORT_CATEGORY_VALUES: list[str] = [
 # 끝내지 않고 validate로 계속 진행시킨다(agent/tools.py의 _apply_assessment 참고).
 FIXED_SEQUENCE_STAGES: set[StageType] = {StageType.COGNITIVE}
 
+# 통화당 질문 수 상한 — 어르신이 지치기 전에 마무리한다. 되묻기, 도움처 제안, 다시 말씀드리기도 한 번으로 센다.
+QUESTION_LIMIT = 20       # 이만큼 물었으면 새 질문을 멈추고 마무리 질문으로 간다
+HARD_QUESTION_LIMIT = 24  # 마무리에서 이야기가 이어져도 여기서는 끝낸다
+# 통화가 길어져도 반드시 한 번은 묻는 영역. 남은 질문 수가 모자라면 다른 질문보다 먼저 묻는다.
+ESSENTIAL_STAGES: tuple[StageType, ...] = (
+    StageType.HEALTH, StageType.DEPRESSION, StageType.MEAL, StageType.MEDICATION,
+)
+
 QUESTION_FAIL_LIMIT = 2  # 이 횟수 넘게 실패/불일치가 반복되면 더 이상 재시도하지 않고 포기 처리(무한루프 방지)
 
 
@@ -276,6 +284,7 @@ class CallStageBuffer:
     active_stage: StageType = StageType.EVENT
     turn_count: int = 0  # pick_next_stage()가 호출될 때마다 +1 — buffer.turn_count == 0으로 통화의
                           # 첫 check_in 호출(아직 스테이지가 하나도 안 뽑힌 부트스트랩 시점)을 구분한다.
+    questions_asked: int = 0  # 어르신께 드린 질문 수(agent/tools.py의 _count_question) — QUESTION_LIMIT과 비교한다
     # agent/tools.py의 _question_next_step()이 "일상" 묶음(근황/취미/복약/식사/우울/건강)에
     # 처음 진입할 때 딱 한 번만 "일상 쪽으로 화제 전환" 브릿지를 쓰고, 그 뒤로 묶음 안을 오갈
     # 때는 재브릿지 없이 이어서 묻게 하기 위한 콜 전체 플래그.
@@ -329,7 +338,14 @@ def pick_next_stage(buffer: CallStageBuffer) -> StageType | None:
     #      마지막 수단으로 재활성화한다.
 
     buffer.turn_count += 1
-    candidates = [
+    left = QUESTION_LIMIT - buffer.questions_asked
+    unasked = [t for t in ESSENTIAL_STAGES if buffer.stages[t].current_question is None]
+    if unasked and left <= len(unasked):
+        buffer.stages[unasked[0]].pending_probe = None  # 되묻기까지 할 여유가 없다(신호는 이미 logic_data에 있다)
+        buffer.stages[unasked[0]].level = StageLevel.TRY
+        return unasked[0]
+
+    candidates = [] if left <= 0 else [
         s for s in buffer.stages.values()
         if s.level != StageLevel.COMPLETED and s.stage != StageType.CLOSING
         and s.next_question() is not None
