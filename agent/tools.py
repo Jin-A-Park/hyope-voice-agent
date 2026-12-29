@@ -295,29 +295,26 @@ def build_tools() -> list[dict]:
         },
     ]
 
-# DEPRESSION/HEALTH의 entry 질문은 우울+인지, 건강+불안을 겸해서 스크리닝하도록 설계됐다
-# (agent/stages.py의 INITIAL_PRIORITY 주석 참고) — COGNITIVE/ANXIETY는 반응형(discomfort_flags로만
-# 스폰)이라 한 번도 안 뜨면 logic_data에 기록이 아예 없다. 이걸 무조건 "미확인"으로 두면
-# 안 된다 — 짝이 되는 카테고리가 결국 "문제없음"으로 끝났다면 그건 "못 물어봤다"가 아니라
-# "간접 스크리닝에서 이상 없었다"는 뜻이다. 통화 종료 시 문제없음으로 소급 반영한다.
-_IMPLICIT_SCREEN_PAIR: dict[stages.StageType, stages.StageType] = {
-    stages.StageType.COGNITIVE: stages.StageType.DEPRESSION,
-    stages.StageType.ANXIETY: stages.StageType.HEALTH,
+# 채점하는 네 영역 -> 앱과 채점 서비스가 쓰는 이름.
+_SCORED_LABEL: dict[stages.StageType, str] = {
+    stages.StageType.DEPRESSION: "우울", stages.StageType.ANXIETY: "불안",
+    stages.StageType.HEALTH: "신체건강", stages.StageType.COGNITIVE: "인지기능",
 }
+NOT_ASKED = "미실시"
 
 
-def backfill_implicit_screening(logic_data: dict) -> None:
-    # * agent/brain.py의 write_call_result_outbox가 Spring/serve로 보내기 직전에 호출한다 —
-    # * 통화 도중에 하면 안 된다(나중 턴에 진짜 discomfort_flag가 뜰 여지를 미리 닫아버리면 안 됨).
-    for reactive, baseline in _IMPLICIT_SCREEN_PAIR.items():
-        if reactive.value in logic_data:
-            continue  # 실제로 반응형 신호가 떠서 이미 판정된 경우 — 건드리지 않는다
-        baseline_judgment = (logic_data.get(baseline.value) or {}).get("judgment")
-        if baseline_judgment == "문제없음":
-            logic_data[reactive.value] = {
-                "judgment": "문제없음",
-                "reason": f"{_stage_label(baseline)} 문항에서 겸해서 스크리닝됨 — 신호 없음",
-            }
+def mark_not_asked(logic_data: dict) -> None:
+    # * 불안·인지는 신호가 있을 때만 묻는다. 안 물었으면 '문제없음'이 아니라 '미실시'로 남긴다.
+    # * 통화 도중에 하면 안 된다(뒤늦게 신호가 떠서 물어볼 수 있다). 결과를 보내기 직전에만 호출한다.
+    for stage in stages.REACTIVE_ONLY_STAGES:
+        logic_data.setdefault(stage.value, {"judgment": NOT_ASKED, "reason": None})
+
+
+def screening_gaps(logic_data: dict) -> tuple[list[str], list[str]]:
+    # * (물었어야 하는데 답을 못 얻은 영역, 처음부터 묻지 않은 영역) — 앞의 것만 보호자에게 알린다.
+    judgments = {label: (logic_data.get(s.value) or {}).get("judgment") for s, label in _SCORED_LABEL.items()}
+    return ([k for k, j in judgments.items() if j is None or j == "부적절"],
+            [k for k, j in judgments.items() if j == NOT_ASKED])
 
 
 # 통화 종료 시 보호자 요약 SMS에 실을 카테고리 순서 — baseline 6개(근황->취미->건강->기분->식사->복약)
@@ -367,7 +364,7 @@ def _match_existing_hobby(profile: dict, reason: str) -> str | None:
 
 
 def build_call_summary_text(logic_data: dict, buffer: stages.CallStageBuffer, profile: dict) -> str:
-    # * agent/brain.py의 write_call_result_outbox가 backfill_implicit_screening 이후에 호출해,
+    # * agent/brain.py의 write_call_result_outbox가 mark_not_asked 이후에 호출해,
     # * 통화 종료 시 보호자에게 보낼 SMS 본문(카테고리별 한 줄 요약)을 만든다. 
     lines = []
     for stage in _SUMMARY_STAGE_ORDER:
@@ -376,6 +373,9 @@ def build_call_summary_text(logic_data: dict, buffer: stages.CallStageBuffer, pr
             continue
         reason = entry.get("reason") or "확인 필요"
         judgment = entry.get("judgment")
+        if judgment == NOT_ASKED:
+            lines.append(f"{_stage_label(stage)}: {NOT_ASKED}")
+            continue
 
         if stage == stages.StageType.INTEREST:
             hobby = _match_existing_hobby(profile, reason)
@@ -416,7 +416,7 @@ def build_call_summary_highlights(logic_data: dict) -> str:
         if stage == stages.StageType.EVENT:
             continue
         entry = logic_data.get(stage.value)
-        if not entry or entry.get("judgment") == "문제없음":
+        if not entry or entry.get("judgment") in ("문제없음", NOT_ASKED):
             continue
         labels.append(_stage_label(stage))
     if not labels:

@@ -146,18 +146,9 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
             "recipient_id": recipient_id, "ended_at": spring_timestamp(), **record,
         })
 
-    # 통화가 조기 종료(어르신이 먼저 끊음, 위급상황 등)되면 일부 스테이지는 아예 못 다룰 수
-    # 있다 — completed가 아닌 스테이지를 "미확인"으로 남겨 Spring/프론트까지 흘려보낸다
-    # (채점엔 반영 안 함, 사람이 보고 판단하라는 표시 용도).
-    buffer: stages.CallStageBuffer = state["_stage_buffer"]
-    incomplete_categories = [
-        s.stage.value for s in buffer.stages.values() if s.level != stages.StageLevel.COMPLETED
-    ]
-
-    # ANXIETY/COGNITIVE처럼 반응형이라 한 번도 안 뜬 카테고리는, 짝이 되는 baseline
-    # 카테고리(HEALTH/DEPRESSION)의 겸용 스크리닝 문항이 문제없음으로 끝났다면 "못 물어봤다"가
-    # 아니라 "간접 스크리닝에서 이상 없었다"는 뜻이다 — serve/Spring으로 나가기 직전에 반영한다.
-    tools.backfill_implicit_screening(state["logic_data"])
+    # 안 물은 영역은 '미실시'로, 물었어야 하는데 답을 못 얻은 영역은 따로 남겨 앱까지 보낸다.
+    tools.mark_not_asked(state["logic_data"])
+    incomplete_categories, not_asked_categories = tools.screening_gaps(state["logic_data"])
 
     # 여기서부터 아래는 전부 가족에게 나가는 내용이다 — state를 직접 읽지 말고 view만 쓴다.
     view = crisis.family_view(state)
@@ -177,7 +168,7 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
     # SMS 본문에 그대로 실으면 ClawOps의 200바이트 제한(clawops.BadRequestError)에 걸려 아예
     # 발송이 거부된다(실제 통화에서 발견됨). SMS엔 build_call_summary_highlights()가 만드는
     # 압축판(문제있음류 카테고리 라벨만 나열)만 싣는다.
-    full_summary_text = tools.build_call_summary_text(view["logic_data"], buffer, metadata.get("profile") or {})
+    full_summary_text = tools.build_call_summary_text(view["logic_data"], state["_stage_buffer"], metadata.get("profile") or {})
     profile_updates_text = tools.build_profile_updates_text(view["profile_updates"])
     if profile_updates_text:
         full_summary_text += "\n\n[근황/취미 업데이트]\n" + profile_updates_text
@@ -217,6 +208,7 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
             "emergencies": view["emergencies"],
             "profile_updates": view["profile_updates"],
             "incomplete_categories": incomplete_categories,
+            "not_asked_categories": not_asked_categories,
             "unresolved_questions": state.get("_unresolved_questions") or [],
             "guardian_phone_number": guardian_phone_number,
             "recipient_name": recipient_name,
