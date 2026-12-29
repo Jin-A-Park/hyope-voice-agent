@@ -31,7 +31,7 @@ CALL_RESULT_OUTBOX = RUNTIME_DIR / "call_results" / "outbox.jsonl" # 통화 종�
 # 요약 내용 자체는 항상 눈으로 확인할 수 있게 하기 위한 디버그 산출물 — Spring/worker.py와 무관.
 CALL_SUMMARIES_DIR = RUNTIME_DIR / "call_summaries"
 CRISIS_ALERT_INBOX = RUNTIME_DIR / "alerts" / "inbox.jsonl"      # 위기 감지 즉시 한 줄 추가 (worker.py가 발송)
-CRISIS_RECORDS_FILE = RUNTIME_DIR / "alerts" / "records.jsonl"   # 위기 문장/답변/안내 내용 — 팀 확인용, 밖으로 안 보낸다
+CRISIS_RECORDS_FILE = RUNTIME_DIR / "alerts" / "records.jsonl"   # 위기 종류/안내/전달 결과 — 팀 확인용
 
 def spring_timestamp(dt: datetime | None = None) -> str:
     # * Spring의 LocalDateTime과 맞는 tz 없는 ISO-8601 문자열(예: "2026-06-18T10:00:00").
@@ -122,6 +122,42 @@ def file_crisis_alert(state: dict, record: dict) -> None:
     _append_jsonl(CRISIS_ALERT_INBOX, alert)
 
 
+def add_entry(state: dict, answer: str) -> None:
+    # * 어르신의 답 하나를 기록한다. 아직 아무 질문도 나가지 않은 상태의 발화는 짝지을 게 없어 버린다.
+    question = state.get("_last_agent_utterance")
+    if not question or not answer.strip():
+        return
+    entry = {
+        "sequence": len(state["call_log_entries"]) + 1, "question": question, "answer": answer,
+        "asked_at": state.get("_last_agent_utterance_at") or spring_timestamp(),
+    }
+    areas = state.pop("_evidence_for", None)  # agent/tools.py가 이 답을 문제로 판정한 영역
+    if areas:
+        entry["evidence_for"] = areas
+    state["call_log_entries"].append(entry)
+
+
+def evidence_sentences(state: dict) -> list[dict]:
+    # * 대화 전체 대신 백엔드에 저장할, 판단 근거가 된 문장. 백엔드는 이 문장들을 가족용 응답에 넣지 않는다.
+    def crisis_sentence(kinds: list[str], sentence: str, said_at: str) -> dict:
+        kind = crisis.ABUSE if crisis.ABUSE in kinds else kinds[0]
+        return {"kind": "ABUSE" if kind == crisis.ABUSE else "CRISIS", "category": kind,
+                "sentence": sentence, "said_at": said_at}
+
+    entries, result = state["call_log_entries"], []
+    for e in entries:
+        kinds = [e["crisis"]] if e.get("crisis") else crisis.detect(e["answer"])
+        if kinds:
+            result.append(crisis_sentence(kinds, e["answer"], e["asked_at"]))
+        else:
+            result += [{"kind": "GENERAL", "category": area, "sentence": e["answer"], "said_at": e["asked_at"]}
+                       for area in e.get("evidence_for", [])]
+    for record in state["emergencies"]:  # 전사문에는 없고 모델만 들은 말
+        if not any(record["sentence"].strip() in e["answer"] for e in entries):
+            result.append(crisis_sentence([record["type"]], record["sentence"], record["flagged_at"]))
+    return result
+
+
 def write_call_result_outbox(state: dict, status: str) -> dict | None:
     # * Spring 전송용 원본 데이터를 로컬에 남긴다(실제 POST는 worker.py가 폴링) — recipient_id가
     # * 없는 브라우저 데모는 Spring 아웃박스(아래 CALL_RESULT_OUTBOX 파일)는 건너뛰지만, 로컬
@@ -141,9 +177,13 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
     metadata = state.get("_metadata") or {}
     recipient_id = metadata.get("recipient_id")
 
+    unsaved_answer = state.pop("_unsaved_answer", None)  # 답하신 직후 전화가 끊기면 마지막 답이 남아 있다
+    if unsaved_answer:
+        add_entry(state, unsaved_answer())
     for record in state["emergencies"]:
         _append_jsonl(CRISIS_RECORDS_FILE, {
-            "recipient_id": recipient_id, "ended_at": spring_timestamp(), **record,
+            "recipient_id": recipient_id, "ended_at": spring_timestamp(),
+            **{k: v for k, v in record.items() if k not in ("sentence", "answers")},  # 말씀은 evidence_sentences로만 보낸다
         })
 
     # 안 물은 영역은 '미실시'로, 물었어야 하는데 답을 못 얻은 영역은 따로 남겨 앱까지 보낸다.
@@ -203,6 +243,7 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
                 "status": status,
             },
             "call_log_entries": view["call_log_entries"],
+            "evidence_sentences": evidence_sentences(state),
             "logic_data": view["logic_data"],
             "item_judgments": view["item_judgments"],
             "emergencies": view["emergencies"],

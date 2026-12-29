@@ -120,14 +120,17 @@ def test_abuse_never_reaches_family(state, sentence):
     state["item_judgments"]["gds5_1"] = {"judgment": "문제있음", "reason": marker}
     state["profile_updates"] = [{"action": "add", "kind": "event", "text": marker}]
     summary = brain.write_call_result_outbox(state, "COMPLETED")
-    family = json.dumps([_outbox(), summary], ensure_ascii=False)
+    outbox = _outbox()
+    evidence = outbox.pop("evidence_sentences")  # 백엔드가 가족용 응답에 넣지 않는 표로 간다
+    assert [(e["kind"], e["sentence"]) for e in evidence] == [("ABUSE", sentence)]
+    family = json.dumps([outbox, summary], ensure_ascii=False)
     for leak in (sentence, marker, "학대", "abuse", "1577"):
         assert leak not in family
     assert summary["summary_sms_text"] == "통화를 마쳤습니다."
     assert _outbox()["emergencies"] == []
     alert = json.loads(brain.CRISIS_ALERT_INBOX.read_text(encoding="utf-8"))
     assert alert["audience"] == "staff" and alert["guardian_phone_number"] is None and sentence not in alert["signal"]
-    assert sentence in brain.CRISIS_RECORDS_FILE.read_text(encoding="utf-8")
+    assert sentence not in brain.CRISIS_RECORDS_FILE.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("consent", [True, False, None])
@@ -139,6 +142,8 @@ def test_crisis_sentence_needs_consent(state, consent):
     state["logic_data"]["depression"] = {"judgment": "문제있음", "reason": "죽고 싶다고 하심"}
     brain.write_call_result_outbox(state, "COMPLETED")
     out = _outbox()
+    evidence = out.pop("evidence_sentences")  # 동의와 상관없이 저장하되, 가족용 응답에는 들어가지 않는다
+    assert [(e["kind"], e["sentence"]) for e in evidence] == [("CRISIS", "죽고 싶어")]
     text = json.dumps(out, ensure_ascii=False) + brain.CRISIS_ALERT_INBOX.read_text(encoding="utf-8")
     assert ("죽고 싶" in text) is (consent is True)
     assert "잘 잤어" in text and "자살 위기" in text

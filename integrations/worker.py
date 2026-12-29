@@ -382,6 +382,9 @@ def push_call_result(entry: dict) -> None:
     # * 미연동... placeholder 값입니다" 같은 의미 없는 문구다. entry["summary_sms_text"]에 이미
     # * agent/brain.py가 만든 실제 통화 요약(카테고리별 기존/신규 대조, OO 호소 등)이 있으니,
     # * 있으면 그걸로 덮어써서 대시보드에 진짜 내용이 뜨게 한다.
+    assessment.setdefault("evidence", {
+        "judgments": {k: v.get("judgment") for k, v in entry["logic_data"].items()},  # 앱의 영역별 상태
+    })
     full_summary = entry.get("summary_sms_text")
     if full_summary:
         assessment["summary"] = full_summary
@@ -393,7 +396,8 @@ def push_call_result(entry: dict) -> None:
         "result_id": entry["id"],  # 같은 결과를 다시 보내도 Spring이 한 번만 저장하게 한다
         "recipient_id": entry["recipient_id"],
         "call_log": entry["call_log"],
-        "call_log_entries": entry["call_log_entries"],
+        "call_log_entries": [],  # 대화 전체는 보내지 않는다. 이전 백엔드가 이 필드를 요구해 빈 목록만 남긴다
+        "evidence_sentences": entry.get("evidence_sentences", []),
         "assessment": assessment,
         "adherence_records": adherence_records,
         "profile_updates": entry["profile_updates"],  # Spring 원본 스펙엔 없는 확장 필드 — 조율 필요

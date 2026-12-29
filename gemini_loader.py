@@ -135,6 +135,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
     ending = False
     agent_text_parts: list[str] = []
     elder_text_parts: list[str] = []
+    state["_unsaved_answer"] = lambda: "".join(elder_text_parts)
 
     async def _resume_after_crisis(text: str) -> None:
         await upstream.send(json.dumps({
@@ -233,13 +234,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                     if elder_text_parts:
                         elder_answer = "".join(elder_text_parts)
                         log.info("[%s] 어르신: %s", session_id, said(elder_answer))
-                        if state.get("_last_agent_utterance"):
-                            state["call_log_entries"].append({
-                                "sequence": len(state["call_log_entries"]) + 1,
-                                "question": state["_last_agent_utterance"],
-                                "answer": elder_answer,
-                                "asked_at": state.get("_last_agent_utterance_at") or brain.spring_timestamp(),
-                            })
+                        brain.add_entry(state, elder_answer)
                         elder_text_parts.clear()
                     joined = "".join(agent_text_parts)
                     log.info("[%s] gemini: %s", session_id, said(joined))

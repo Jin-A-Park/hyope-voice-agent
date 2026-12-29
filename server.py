@@ -388,6 +388,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
     # 매번 바로 call_log_entries/말풍선을 확정하면 그 사이 이어 말한 내용이 조각조각 분리되어
     # 버린다 — 에이전트가 실제로 다음 응답을 낼 때(response.done)까지 모았다가 한 번에 확정한다.
     elder_text_parts: list[str] = []
+    state["_unsaved_answer"] = lambda: " ".join(elder_text_parts)
     # 진단 결과: transcription.completed는 item당 status=in_progress -> completed 두 번 오고,
     # 드물게 같은 item_id가 completed까지 통째로 한 번 더 온다(업스트림 재전송으로 보임) —
     # 최종본만, item당 한 번만 받아들이기 위한 추적 세트.
@@ -600,13 +601,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                 # 직전에 에이전트가 실제로 뭔가 물어봤을 때만 Q&A 쌍으로 기록한다 —
                 # 통화 시작 직후처럼 아직 아무 질문도 안 나간 상태의 발화는 짝지을 게 없다.
                 if elder_text_parts:
-                    if state.get("_last_agent_utterance"):
-                        state["call_log_entries"].append({
-                            "sequence": len(state["call_log_entries"]) + 1,
-                            "question": state["_last_agent_utterance"],
-                            "answer": " ".join(elder_text_parts),
-                            "asked_at": state.get("_last_agent_utterance_at") or brain.spring_timestamp(),
-                        })
+                    brain.add_entry(state, " ".join(elder_text_parts))
                     elder_text_parts.clear()
                 joined = "".join(agent_text_parts)
                 log.info("[%s] 에이전트: %s", session_id, said(joined))
