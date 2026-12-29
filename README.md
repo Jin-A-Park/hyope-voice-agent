@@ -49,7 +49,7 @@ runtime/           통화 중 쌓이는 내구성 큐 파일들(git-ignored) —
    또는 `gemini_loader.py`(Gemini)가 모델과 세션을 중개한다 — 모델은 8개 툴을 호출하며 질문은행을
    따라 대화를 진행한다. `/ws/browser`는 같은 흐름을 전화 없이 브라우저에서 테스트하기 위한 경로.
 3. **통화 종료**: `agent/brain.py`의 `write_call_result_outbox()`가 통화 로그·판정 데이터를
-   `runtime/call_results/outbox.jsonl`에 한 줄 append(내구성 큐 — 실제 POST와 분리).
+   `runtime/call_results/outbox.jsonl`에 한 줄 append(내구성 큐 — 실제 POST와 분리). 대화 전체는 전송이 끝나면 바로, 전송에 실패해도 24시간 뒤에 지운다.
 4. **후처리**: `integrations/worker.py`가 같은 프로세스의 백그라운드 스레드(`server.py`의 lifespan에서
    기동)로 이 파일을 2초 간격 폴링 → 채점 서비스(`ASSESS_URL`, 없으면 placeholder 점수) 호출 →
    Spring `POST /internal/call-results`로 전송. 성공해야만 처리완료 원장(ledger)이 전진하므로,

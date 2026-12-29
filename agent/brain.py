@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -15,8 +16,12 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from agent import stages, tools
+from agent.privacy import log_conversation
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# worker.py가 전송이 끝난 줄을 지우며 파일을 다시 쓰는 동안 새 결과가 끼어들어 사라지지 않게 한다.
+OUTBOX_LOCK = threading.Lock()
 
 # ? inbox/outbox부분 로직 검토 필요
 RUNTIME_DIR = ROOT / "runtime" # worker.py가 드레인하는 append 로그/원장류 임시 파일 전용 폴더
@@ -73,6 +78,9 @@ def _write_call_summary_debug_file(
     # * 로컬 테스트용 산출물 — Spring/ClawOps 연동 여부와 무관하게 통화가 끝날 때마다 요약 SMS
     # * 본문을 그대로 파일로 남긴다(runtime/call_summaries/CR-xxxx.txt). guardian_phone_number가
     # * 없어 실제로는 문자가 안 나가는 경우(로컬 개발 환경 등)에도 내용을 눈으로 확인할 수 있다.
+    # * 대화 내용이 담기므로 로컬에서 LOG_CONVERSATION=true로 켠 경우에만 만든다.
+    if not log_conversation():
+        return
     CALL_SUMMARIES_DIR.mkdir(parents=True, exist_ok=True)
     header = (
         f"call_result_id: {cr_id}\n"
@@ -104,18 +112,9 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
     metadata = state.get("_metadata") or {}
     recipient_id = metadata.get("recipient_id")
 
-    # 통화가 조기 종료(어르신이 먼저 끊음, 위급상황 등)되면 일부 스테이지는 아예 못 다룰 수
-    # 있다 — completed가 아닌 스테이지를 "미확인"으로 남겨 Spring/프론트까지 흘려보낸다
-    # (채점엔 반영 안 함, 사람이 보고 판단하라는 표시 용도).
-    buffer: stages.CallStageBuffer = state["_stage_buffer"]
-    incomplete_categories = [
-        s.stage.value for s in buffer.stages.values() if s.level != stages.StageLevel.COMPLETED
-    ]
-
-    # ANXIETY/COGNITIVE처럼 반응형이라 한 번도 안 뜬 카테고리는, 짝이 되는 baseline
-    # 카테고리(HEALTH/DEPRESSION)의 겸용 스크리닝 문항이 문제없음으로 끝났다면 "못 물어봤다"가
-    # 아니라 "간접 스크리닝에서 이상 없었다"는 뜻이다 — serve/Spring으로 나가기 직전에 반영한다.
-    tools.backfill_implicit_screening(state["logic_data"])
+    # 안 물은 영역은 '미실시'로, 물었어야 하는데 답을 못 얻은 영역은 따로 남겨 앱까지 보낸다.
+    tools.mark_not_asked(state["logic_data"])
+    incomplete_categories, not_asked_categories = tools.screening_gaps(state["logic_data"])
 
     # 통화 종료 시 보호자에게 보낼 요약 — 보호자 전화번호는 통화 시작 시 Spring이 넘겨준 profile에
     # 실려 온다(check_external_api_necessity가 이미 같은 profile에서 address를 읽는 것과 동일한
@@ -132,7 +131,7 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
     # SMS 본문에 그대로 실으면 ClawOps의 200바이트 제한(clawops.BadRequestError)에 걸려 아예
     # 발송이 거부된다(실제 통화에서 발견됨). SMS엔 build_call_summary_highlights()가 만드는
     # 압축판(문제있음류 카테고리 라벨만 나열)만 싣는다.
-    full_summary_text = tools.build_call_summary_text(state["logic_data"], buffer, metadata.get("profile") or {})
+    full_summary_text = tools.build_call_summary_text(state["logic_data"], state["_stage_buffer"], metadata.get("profile") or {})
     profile_updates_text = tools.build_profile_updates_text(state["profile_updates"])
     if profile_updates_text:
         full_summary_text += "\n\n[근황/취미 업데이트]\n" + profile_updates_text
@@ -155,7 +154,7 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
         return summary_for_sms  # 브라우저 데모/테스트 — Spring 아웃박스는 여기서 스킵(디버그 파일은 이미 위에서 남겼음)
 
     CALL_RESULT_OUTBOX.parent.mkdir(parents=True, exist_ok=True)
-    with open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
+    with OUTBOX_LOCK, open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "id": cr_id,
             "recipient_id": recipient_id,
@@ -170,6 +169,7 @@ def write_call_result_outbox(state: dict, status: str) -> dict | None:
             "emergencies": state["emergencies"],
             "profile_updates": state["profile_updates"],
             "incomplete_categories": incomplete_categories,
+            "not_asked_categories": not_asked_categories,
             "unresolved_questions": state.get("_unresolved_questions") or [],
             "guardian_phone_number": guardian_phone_number,
             "recipient_name": recipient_name,
@@ -188,7 +188,7 @@ def write_minimal_call_result(recipient_id, status: str) -> None:
 
     now = spring_timestamp()
     CALL_RESULT_OUTBOX.parent.mkdir(parents=True, exist_ok=True)
-    with open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
+    with OUTBOX_LOCK, open(CALL_RESULT_OUTBOX, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "id": f"CR-{uuid.uuid4().hex[:12]}",
             "recipient_id": recipient_id,

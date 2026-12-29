@@ -15,6 +15,7 @@ import websockets
 from fastapi import WebSocket, WebSocketDisconnect
 
 from agent import brain, prompts, tools as agent_tools
+from agent.privacy import said
 from integrations import dispatch
 from sinks import OutputSink, BrowserSink, CallSink, call_media_to_pcm16k, pcm24k_to_pcm16k
 
@@ -199,7 +200,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                 if server_content.get("turnComplete") and agent_text_parts:
                     if elder_text_parts:
                         elder_answer = "".join(elder_text_parts)
-                        log.info("[%s] 어르신: %s", session_id, elder_answer)
+                        log.info("[%s] 어르신: %s", session_id, said(elder_answer))
                         if state.get("_last_agent_utterance"):
                             state["call_log_entries"].append({
                                 "sequence": len(state["call_log_entries"]) + 1,
@@ -209,7 +210,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                             })
                         elder_text_parts.clear()
                     joined = "".join(agent_text_parts)
-                    log.info("[%s] gemini: %s", session_id, joined)
+                    log.info("[%s] gemini: %s", session_id, said(joined))
                     state["_last_agent_utterance"] = joined
                     agent_text_parts.clear()
                     await sink.send_event({"type": "turn_done"})
@@ -249,7 +250,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                     function_responses.append({
                         "id": fc["id"], "name": name, "response": parsed,
                     })
-                    log.info("[%s] gemini tool call: %s(%s)", session_id, name, fc.get("args"))
+                    log.info("[%s] gemini tool call: %s(%s)", session_id, name, said(fc.get("args")))
                     await sink.send_event({"type": "tool_used", "name": name})
                     if name == "end_call":
                         ending = True
