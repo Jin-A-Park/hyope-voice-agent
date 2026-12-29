@@ -1113,7 +1113,12 @@ def run_tool(state: dict, name: str, args: dict) -> str:
         if name == "start_call":
             result = start_call(state)
         elif name == "check_in":
+            before = {k: dict(v) for k, v in state["logic_data"].items()}
             result = check_in(state, **args)
+            # 이 답 때문에 문제로 판정된 영역. 답이 기록될 때(brain.add_entry) 근거 문장으로 표시된다.
+            problems = [k for k, v in state["logic_data"].items() if v["judgment"] == "문제있음" and v != before.get(k)]
+            if problems:
+                state["_evidence_for"] = list(dict.fromkeys(state.get("_evidence_for", []) + problems))
         elif name == "check_external_api_necessity":
             result = check_external_api_necessity(state, **args)
         elif name == "end_call":
