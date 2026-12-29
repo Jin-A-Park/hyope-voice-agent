@@ -24,6 +24,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from agent import crisis, prompts, stages
+from agent.privacy import said
 
 log = logging.getLogger("tools")
 
@@ -713,7 +714,7 @@ def _drop_hearing_based_cognitive_flags(discomfort_flags: list[dict] | None) -> 
     kept = []
     for flag in discomfort_flags or []:
         if flag.get("category") == stages.StageType.COGNITIVE.value and _mentions_hearing_issue(flag.get("signal")):
-            log.info("[hearing] dropped cognitive flag based on hearing complaint: %r", flag.get("signal"))
+            log.info("[hearing] dropped cognitive flag based on hearing complaint: %r", said(flag.get("signal")))
             continue
         kept.append(flag)
     return kept
@@ -787,7 +788,7 @@ def _spawn_discomfort_flags(
         state["logic_data"][category] = {"judgment": "문제있음", "reason": signal}
         log.info(
             "[stage] %s spawned as try(priority=1, severity=%s) via discomfort from %s (signal=%r)",
-            category, severity, stage_state.stage.value, signal,
+            category, severity, stage_state.stage.value, said(signal),
         )
 
 
@@ -869,7 +870,7 @@ def check_in(
     # * 전부 건너뛰고 방금 한 말을 다시 하게 한다. 인사 직후(turn_count==0)여도 마찬가지 — 그러면
     # * 다음 check_in이 그대로 부트스트랩된다. 같은 답변에 실린 다른 카테고리 신호만 반영한다.
     if _is_hearing_issue(assessment, reason):
-        log.info("[hearing] repeat requested (assessment=%s, reason=%r) — no judgment recorded", assessment, reason)
+        log.info("[hearing] repeat requested (assessment=%s, reason=%r) — no judgment recorded", assessment, said(reason))
         if buffer.turn_count > 0:
             try:
                 reported = stages.StageType(stage)
@@ -1196,7 +1197,7 @@ def _basic_internal_plan(result_json: str) -> str:
 
 
 def run_tool(state: dict, name: str, args: dict) -> str:
-    log.info("tool call: %s(%s)", name, json.dumps(args, ensure_ascii=False))
+    log.info("tool call: %s(%s)", name, said(json.dumps(args, ensure_ascii=False)))
     if name != "report_crisis" and crisis.active(state):
         return crisis.HOLD_RESULT  # 위기 중에는 어떤 툴도 다음 질문이나 종료 안내를 돌려주지 않는다
     try:

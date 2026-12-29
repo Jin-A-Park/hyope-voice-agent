@@ -102,6 +102,6 @@ def test_crisis_call_is_high_risk_without_scoring_service(monkeypatch, emergenci
         return r
     monkeypatch.setattr(worker, "ASSESS_URL", "")
     monkeypatch.setattr(worker.requests, "post", post)
-    worker.push_call_result({"recipient_id": 1, "call_log": {"ended_at": "t"}, "call_log_entries": [], "logic_data": {},
+    worker.push_call_result({"id": "CR-1", "recipient_id": 1, "call_log": {"ended_at": "t"}, "call_log_entries": [], "logic_data": {},
                              "emergencies": emergencies, "profile_updates": [], "summary_sms_text": "요약"})
     assert sent[0]["assessment"]["risk_level"] == level

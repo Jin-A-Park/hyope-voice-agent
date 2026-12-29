@@ -22,6 +22,7 @@ from fastapi import (
 from fastapi.staticfiles import StaticFiles
 
 from agent import brain, prompts, stages, tools as agent_tools
+from agent.privacy import said
 from integrations import dispatch, sms, worker
 from integrations.crisis_session import CrisisSession, note_elder_audio
 from sinks import OutputSink, BrowserSink, CallSink, browser_audio_rms, call_media_rms, call_media_to_pcm24k
@@ -222,6 +223,16 @@ def public_base_url() -> str:
     return require_env("PUBLIC_BASE_URL").rstrip("/")
 
 PENDING_CALL_METADATA: dict[str, dict] = {}
+SEEN_REQUEST_IDS: dict[str, float] = {}  # 백엔드가 붙인 통화 요청 번호 -> 받은 시각
+STALE_CALL_S = 3600.0  # 상태 웹훅이 끝내 오지 않은 통화 정보와 오래된 요청 번호를 지우는 기준
+
+
+def _drop_stale_calls() -> None:
+    oldest = time.time() - STALE_CALL_S
+    for call_id in [k for k, v in PENDING_CALL_METADATA.items() if v.get("placed_at", oldest) < oldest]:
+        del PENDING_CALL_METADATA[call_id]
+    for request_id in [k for k, at in SEEN_REQUEST_IDS.items() if at < oldest]:
+        del SEEN_REQUEST_IDS[request_id]
 
 # --------------------------------------------------------------------------
 # 필러(backchannel) 오디오 — 툴 호출 후 모델의 다음 응답이 늦어질 때(추론 지연) 침묵 대신
@@ -455,7 +466,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
             await crisis_session.hear(transcript + " ")
             if was_in_crisis:
                 continue  # 위기 중 답변은 crisis_session이 기록한다
-            log.info("\n[%s] 어르신: %s", session_id, transcript)  # 앞 줄바꿈으로 이전 턴과 구분
+            log.info("\n[%s] 어르신: %s", session_id, said(transcript))  # 앞 줄바꿈으로 이전 턴과 구분
             delta = (" " if elder_text_parts else "") + transcript
             elder_text_parts.append(transcript)
             await crisis_session.sink.inner.send_event({
@@ -598,7 +609,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                         })
                     elder_text_parts.clear()
                 joined = "".join(agent_text_parts)
-                log.info("[%s] 에이전트: %s", session_id, joined)
+                log.info("[%s] 에이전트: %s", session_id, said(joined))
                 state["_last_agent_utterance"] = joined
                 agent_text_parts.clear()
                 crisis_session.turn_over()
@@ -615,7 +626,7 @@ async def _pump_upstream(upstream, sink: OutputSink, state: dict, session_id: st
                 return
 
         elif etype == "error":
-            log.error("upstream error: %s", event)
+            log.error("upstream error: %s %s", (event.get("error") or {}).get("code"), said(event))
             state["_response_in_flight"] = False
             await sink.send_event({
                 "type": "error",
@@ -927,6 +938,7 @@ async def _place_call(recipient_id, phone_number: str, profile: dict, model: str
         "phone_number": phone_number,
         "profile": profile,
         "model": model,
+        "placed_at": time.time(),
     }
 
 
@@ -936,7 +948,7 @@ async def create_call(
     background_tasks: BackgroundTasks,
     x_api_key: str | None = Header(default=None, alias="X-API-KEY"),
 ) -> dict:
-    # * 메인 서버에서 부르는 통화 트리거. body: {recipient_id, phone_number, profile?, model?}
+    # * 메인 서버에서 부르는 통화 트리거. body: {recipient_id, phone_number, request_id?, profile?, model?}
     # * 블로킹 대기 중인 Spring에 즉시 accepted를 반환하고 실제 발신은 백그라운드로.
 
     check_internal_key(x_api_key)
@@ -945,6 +957,15 @@ async def create_call(
     phone_number = (body.get("phone_number") or "").replace("-", "").replace(" ", "")
     if recipient_id is None or not phone_number:
         raise HTTPException(status_code=400, detail="'recipient_id' and 'phone_number' are required")
+
+    _drop_stale_calls()
+    # 백엔드는 응답을 못 받으면 같은 번호로 다시 보낸다 — 이미 건 전화를 또 걸지 않는다.
+    request_id = body.get("request_id")
+    if request_id is not None:
+        if request_id in SEEN_REQUEST_IDS:
+            log.info("이미 처리한 통화 요청: %s", request_id)
+            return {"status": "accepted"}
+        SEEN_REQUEST_IDS[request_id] = time.time()
 
     model = body.get("model") or os.environ.get("DEFAULT_CALL_MODEL", "gemini-3.1-flash-live-preview")
     background_tasks.add_task(
