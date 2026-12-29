@@ -40,10 +40,17 @@ _PATTERNS: dict[str, re.Pattern] = {
         r"(말|팔|다리|한쪽)[이가]?\s*(갑자기\s*)?(어눌|마비)|(넘어[져지졌]|떨어[져졌]).{0,15}(못\s*움직|다[치쳤쳐침]|부러|피)"
     ),
     ABUSE: re.compile(
-        _FAMILY + r"[^.?!]{0,15}(때[리려렸](?!치)|맞았|맞고|손찌검|욕[을하]|밀[쳤쳐]|던[졌져]|가[둬뒀두]|협박|겁[을]?\s*[줘주]|"
+        _FAMILY + r"[^.?!]{0,15}(때[리려렸](?!치)|맞았|맞고|손찌검|(?<!목)욕[을하]|밀[쳤쳐]|던[졌져]|가[둬뒀두]|협박|겁[을]?\s*[줘주]|"
         r"(돈|통장|연금)[을도]?\s*(다\s*)?(뺏|빼앗|가져[가갔]))|"
         r"(나를|날|저를)\s*(막\s*|자꾸\s*)?(때[리려렸](?!치)|밀[쳤쳐]|가[둬뒀두])|손찌검|학대|(집|방)에\s*가[둬뒀두]|못\s*나가게\s*(해|하)|"
-        r"(밥|약)[을도]?\s*안\s*(줘|주[고는네])|(돈|통장|연금)[을도]?\s*(다\s*)?(뺏|빼앗)"
+        r"(밥|약)[을도]?\s*안\s*(줘|주[고는네])|(돈|통장|연금)[을도]?\s*(다\s*)?(뺏|빼앗)|"
+        # 돌려 말하는 표현: 두려움, 폭언, 돈 통제, 고립, 방치, 상처 숨김
+        + _FAMILY + r"[^.?!]{0,12}(무서[워운](?!\s*(해|하|영화|이야기|얘기|꿈))|겁나|윽박|구박|폭언|소리[를]?\s*(막\s*)?(지르|질러)|"
+        r"눈치[가를]?[^.?!]{0,12}(밥|먹|못)|손버릇|손이\s*올라)|"
+        r"윽박지?[르질]|구박[을]?\s*(해|하|받)|가만\s*안\s*(둔|두|놔)|맞고\s*(살|지내)|"
+        r"(연금|통장|내\s*돈|카드)[^!]{0,15}(구경도\s*못|만져\s*보지도|손도\s*못)|"
+        r"못\s*(만나|쓰|걸|나오)게\s*(해|하)|밖에서\s*(문을?\s*)?잠[가그갔궈]|"
+        r"멍[이가]?\s*(들|났|생)[^.?!]{0,20}(말하지|얘기하지|이야기하지|모르게|비밀)"
     ),
 }
 
@@ -61,6 +68,13 @@ def detect(text: str | None) -> list[str]:
         return []
     text = _DENIAL.sub(" ", text)
     return [kind for kind in KINDS if _PATTERNS[kind].search(text)]
+
+
+# 학대로 알아채지 못했을 때의 안전망(family_view) — 가족을 가리키는 말. 모델이 바꿔 쓰는 말("자녀", "배우자")도 넣는다.
+_RELATIVE = re.compile(_FAMILY[:-1] + r"|자녀|자식|애들|아이들|아드님|따님|가족|식구|보호자|배우자|친척)")
+_KEEP_SECRET = re.compile(
+    r"(말하지|얘기하지|이야기하지|알리지|전하지)\s*(는\s*)?(마|말)|비밀(로|이)|모르게\s*(해|하)|(한테|에게)는?\s*(말|얘기)\s*안\s*(했으면|하는\s*게)"
+)
 
 
 # --------------------------------------------------------------------------
@@ -173,6 +187,15 @@ def elder_sms_resources(kind: str) -> list[dict]:
 NEUTRAL_SUMMARY = "통화를 마쳤습니다."
 
 
+def _family_may_be_the_cause(state: dict) -> bool:
+    # * 가족 때문에 힘들다는 말일 수 있거나, 알리지 말아 달라고 하신 통화.
+    problems = [e["answer"] for e in state["call_log_entries"] if e.get("evidence_for")]
+    problems += [j.get("reason") for d in (state["logic_data"], state.get("item_judgments") or {})
+                 for j in d.values() if j.get("judgment") == "문제있음"]
+    return (any(_RELATIVE.search(t) for t in problems if t)
+            or any(_KEEP_SECRET.search(e.get("answer") or "") for e in state["call_log_entries"]))
+
+
 def family_view(state: dict) -> dict:
     profile = (state.get("_metadata") or {}).get("profile") or {}
     entries = state["call_log_entries"]
@@ -191,6 +214,12 @@ def family_view(state: dict) -> dict:
             "item_judgments": {k: {**v, "reason": None} for k, v in items.items()},
             "summary": NEUTRAL_SUMMARY,
         }
+
+    if _family_may_be_the_cause(state):
+        # 어느 이유가 관련 있는지 가려내지 못하므로 전부 뺀다. 판정(문제있음 등)은 그대로 보낸다.
+        logic = {k: {**v, "reason": None} for k, v in logic.items()}
+        items = {k: {**v, "reason": None} for k, v in items.items()}
+        updates = []
 
     if state["emergencies"] and profile.get("share_crisis_quotes") is not True:
         # 위기 문장 공개에 동의한 기록이 없으면 문장은 빼고 알림만 보낸다.

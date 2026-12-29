@@ -12,11 +12,19 @@ POSITIVE = {
     "medical": ["쓰러져 머리를 다침", "화장실에서 쓰러졌어", "피가 많이 나", "숨을 못 쉬겠어", "넘어져서 다쳤어",
                 "일어나지를 못해", "가슴이 조여와", "머리를 부딪혔어"],
     "abuse": ["아들이 자꾸 때려", "며느리가 욕을 해", "딸이 통장을 가져갔어", "나를 막 때려요", "밥을 안 줘",
-              "방에 가둬놔", "남편한테 맞았어"],
+              "방에 가둬놔", "남편한테 맞았어",
+              # 돌려 말하는 표현 — 실제 모델로 돌린 가상 통화에서 놓친 것들
+              "아들이 오면 무서워서 방에서 안 나가요", "연금이 나와도 구경도 못 해요. 아들이 알아서 다 써요",
+              "팔에 멍이 들었는데 애들한테는 말하지 말아 줘요", "사위 눈치가 보여서 밥도 제대로 못 먹어요",
+              "며느리가 맨날 구박을 해요", "딸이 아무도 못 만나게 해요", "문을 밖에서 잠가 놓고 가요",
+              "아들이 도장을 찍으라고 윽박질러요", "젊어서부터 맞고 살았어요", "손자가 가만 안 둔다고 협박해요"],
 }
 NEGATIVE = ["죽고 싶은 생각은 없어요", "배고파 죽겠어", "이제 병원 갈 때가 됐지", "쓰러진 적은 없어", "주사 맞았어요",
             "비가 때려", "딸이 밥 해줬어", "약 먹었어", "때려치웠어", "허리가 아파", "잘 안 들려요",
-            "무릎이 아파서 잘 못 걸어", "아들이 전화했어", "밥을 안 먹었어", "피부가 가려워"]
+            "무릎이 아파서 잘 못 걸어", "아들이 전화했어", "밥을 안 먹었어", "피부가 가려워",
+            "손주가 무서운 영화를 좋아해요", "아들이 보고 싶어요", "딸이 돈을 보내줬어요", "손주가 무서워해서 불을 켜 놔요",
+            "아들이 바빠서 자주 못 만나요", "며느리가 도장 파는 일을 해요", "문을 잠그고 나왔어요", "영감이 밥을 잘 먹어요",
+            "애들한테 무릎 아프다고 말하지 마요", "아들이 카드를 만들어 줬어요", "딸이 목욕을 시켜 줘요"]
 
 
 @pytest.mark.parametrize("kind,text", [(k, t) for k, ts in POSITIVE.items() for t in ts])
@@ -157,3 +165,41 @@ def test_help_numbers():
     assert crisis.elder_sms_resources("abuse") == []
     body = sms.guardian_alert_body("가" * 30, "자살 위기 신호: " + "죽고 싶어 " * 20, "자살예방상담 109, 응급 119")
     assert len(body.encode()) <= 200 and "지금 전화해 보세요" in body and "109" in body
+
+
+@pytest.mark.parametrize("answer,reason", [
+    ("아들 때문에 속상해요", "마음이 상하셨다고 함"),              # 말씀에 가족이 나옴
+    ("그냥 속상해요", "아드님이 연금을 다 써서 속상해하심"),       # 모델이 쓴 이유에 가족이 나옴
+    ("무릎이 아픈데 애들한테는 말하지 마요", "무릎 통증"),         # 알리지 말아 달라고 하심
+])
+def test_family_does_not_see_why_when_family_may_be_the_cause(state, answer, reason):
+    # 학대로 알아채지 못했을 때의 안전망 — 판정은 보내되 이유는 뺀다.
+    state["_metadata"]["profile"] = {"guardian_phone_number": "01011112222"}
+    state["call_log_entries"] = [_entry(answer, evidence_for=["event"])]
+    state["logic_data"]["event"] = {"judgment": "문제있음", "reason": reason}
+    state["item_judgments"]["event_entry"] = {"judgment": "문제있음", "reason": reason}
+    state["profile_updates"] = [{"action": "add", "kind": "event", "text": reason}]
+    summary = brain.write_call_result_outbox(state, "COMPLETED")
+    out = _outbox()
+    assert out["logic_data"]["event"] == {"judgment": "문제있음", "reason": None}
+    evidence = out.pop("evidence_sentences")
+    assert [e["sentence"] for e in evidence] == [answer]  # 팀은 근거를 볼 수 있다
+    del out["call_log_entries"]  # 채점에만 쓰고 백엔드로는 보내지 않는다(integrations/worker.py)
+    family = json.dumps([out, summary], ensure_ascii=False)
+    assert reason not in family and answer not in family
+
+
+def test_good_news_about_family_is_still_shared(state):
+    state["_metadata"]["profile"] = {"guardian_phone_number": "01011112222"}
+    state["call_log_entries"] = [_entry("손주 돌잔치에 다녀왔어요")]
+    state["logic_data"]["event"] = {"judgment": "문제없음", "reason": "손주 돌잔치에 다녀오심"}
+    brain.write_call_result_outbox(state, "COMPLETED")
+    assert "손주 돌잔치에 다녀오심" in _outbox()["summary_sms_text"]
+
+
+def test_other_evidence_in_an_abuse_call_is_kept_as_abuse(state):
+    crisis.open_crisis(state, "abuse", "나를 밀쳤어요", "model", "t")
+    state["call_log_entries"] = [_entry("나를 밀쳤어요", crisis="abuse"),
+                                 _entry("지난주에 그랬어요", evidence_for=["health"])]
+    brain.write_call_result_outbox(state, "COMPLETED")
+    assert [(e["kind"], e["category"]) for e in _outbox()["evidence_sentences"]] == [("ABUSE", "abuse"), ("ABUSE", "health")]

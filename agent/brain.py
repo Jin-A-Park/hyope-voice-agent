@@ -150,7 +150,9 @@ def evidence_sentences(state: dict) -> list[dict]:
         if kinds:
             result.append(crisis_sentence(kinds, e["answer"], e["asked_at"]))
         else:
-            result += [{"kind": "GENERAL", "category": area, "sentence": e["answer"], "said_at": e["asked_at"]}
+            # 학대 의심 통화의 다른 근거에도 관련 이야기가 섞일 수 있어("지난주에 그랬어요") 같은 등급으로 둔다.
+            kind = "ABUSE" if crisis.abuse_seen(state) else "GENERAL"
+            result += [{"kind": kind, "category": area, "sentence": e["answer"], "said_at": e["asked_at"]}
                        for area in e.get("evidence_for", [])]
     for record in state["emergencies"]:  # 전사문에는 없고 모델만 들은 말
         if not any(record["sentence"].strip() in e["answer"] for e in entries):
