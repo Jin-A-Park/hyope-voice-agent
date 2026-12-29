@@ -265,6 +265,7 @@ def push_call_result(entry: dict) -> None:
         "adherence_records": adherence_records,
         "profile_updates": entry["profile_updates"],  # Spring 원본 스펙엔 없는 확장 필드 — 조율 필요
         "incomplete_categories": incomplete_categories,
+        "not_asked_categories": entry.get("not_asked_categories", []),
     }
     resp = requests.post(
         f"{SPRING_BASE_URL}/internal/call-results",

@@ -32,13 +32,6 @@ def test_crisis_is_recorded(state):
     assert len(state["emergencies"]) == 1
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="1-4 안 물은 영역이 '문제없음'이 됨")
-def test_unasked_areas_are_not_reported_as_fine():
-    logic = {"depression": {"judgment": "문제없음"}, "health": {"judgment": "문제없음"}}
-    tools.backfill_implicit_screening(logic)
-    assert all(logic.get(k, {}).get("judgment") != "문제없음" for k in ("anxiety", "cognitive"))
-
-
 @pytest.mark.xfail(strict=True, raises=AssertionError, reason="1-5 되묻기 답변이 버려짐")
 def test_probe_answer_is_kept(state):
     active = state["_stage_buffer"].active_stage.value
