@@ -765,6 +765,11 @@ def _spawn_discomfort_flags(
         keyword = flag.get("keyword")
         if not (signal and category):
             continue
+        if category not in stages.DISCOMFORT_CATEGORY_VALUES:
+            log.warning("[stage] dropped flag with unknown category %r", category)
+            continue
+        if severity not in SEVERITIES:
+            severity = "medium"  # 그대로 저장하면 이후 모든 스테이지 선택이 실패한다
 
         if assessed_stage is not None and category == assessed_stage.value:
             if keyword:
@@ -856,7 +861,34 @@ def resume_after_crisis(state: dict) -> str:
     )
 
 
+_END_CALL_AT_LIMIT = {
+    "ok": True, "action": "end_call",
+    "next_step": "통화가 길어져 여기서 마칩니다. 새 질문은 하지 말고 end_call을 호출하세요.",
+}
+
+
+def _count_question(buffer: stages.CallStageBuffer, result_json: str) -> str:
+    # * 어르신께 드리는 질문을 세고, 마지막 상한에 닿았으면 질문 대신 통화 종료를 안내한다.
+    # * 방금 답은 이미 기록된 뒤라 버려지지 않는다.
+    action = json.loads(result_json).get("action")
+    if action in (None, "end_call", "crisis"):  # 위기 응답은 상한에 닿아도 종료 안내로 바꾸면 안 된다
+        return result_json
+    if buffer.questions_asked >= stages.HARD_QUESTION_LIMIT:
+        log.info("[stage] question limit reached (%s) — ending call", buffer.questions_asked)
+        return json.dumps(_END_CALL_AT_LIMIT, ensure_ascii=False)
+    buffer.questions_asked += 1
+    return result_json
+
+
 def check_in(
+    state: dict, stage: str | None = None,
+    assessment: str | None = None, reason: str | None = None,
+    discomfort_flags: list[dict] | None = None,
+) -> str:
+    return _count_question(state["_stage_buffer"], _judge_and_advance(state, stage, assessment, reason, discomfort_flags))
+
+
+def _judge_and_advance(
     state: dict, stage: str | None = None,
     assessment: str | None = None, reason: str | None = None,
     discomfort_flags: list[dict] | None = None,
@@ -978,6 +1010,14 @@ def check_in(
             )
         return json.dumps(result, ensure_ascii=False)
 
+    if assessment not in ASSESSMENTS:
+        # * 판정이 빠졌는데 넘어가면 '문제없음'으로 처리된다. 되묻기 답처럼 판정을 안 쓰는 경우는 위에서 끝났다.
+        return json.dumps({
+            "ok": False, "error": "invalid_assessment",
+            "next_step": f"assessment가 없거나 잘못됐습니다. 어르신께 다시 묻지 말고, 방금 하신 답변을 "
+                         f"{', '.join(ASSESSMENTS)} 중 하나로 판정해서 같은 stage로 check_in을 다시 호출하세요.",
+        }, ensure_ascii=False)
+
     # * 헷갈리는 문항으로 인한 앞 질문에 대한 reason정보 유실 방지.
     if not (assessment == "문제없음" and _category_had_confirmed_problem(state, stage_state)):
         state["logic_data"][stage_type.value] = {"judgment": assessment, "reason": reason}
@@ -1031,6 +1071,7 @@ def check_in(
         stage_state.severity in ("medium", "high")
         and stage_state.high_severity_asks >= 2
         and effective_assessment == "문제있음"
+        and buffer.pending_gap is None  # 단어 기억 검사 중에는 끼어들지 않는다 — 회상 문항 뒤에 제안한다
     ):
         stage_state.resource_offer_pending = True
         resource_hint = _RESOURCE_HINT.get(stage_type, "병원이나 상담센터 등")
@@ -1160,13 +1201,17 @@ def send_resource_info(state: dict, resource_name: str, sms_sent: bool = False) 
 
     # * 정보 전달(문자 발송 시도)로 그 우려가 해소됐다고 보고 여기서 직접 완료 처리한다.
     current = buffer.current()
+    current.resource_offer_pending = False  # 남겨 두면 이 영역을 다시 물었을 때 그 답이 버려진다
     if current.level == stages.StageLevel.TRY:
         current.level = stages.StageLevel.COMPLETED
         current.priority = -1
     result = _advance(state, buffer)
     if "next_step" in result:
         result["next_step"] = prefix + "곧바로 이어서 " + result["next_step"]
-    return json.dumps(result, ensure_ascii=False)
+    counted = json.loads(_count_question(buffer, json.dumps(result, ensure_ascii=False)))
+    if counted["next_step"] != result["next_step"]:  # 상한에 닿아 종료 안내로 바뀌어도 문자 안내는 한다
+        counted["next_step"] = prefix + counted["next_step"]
+    return json.dumps(counted, ensure_ascii=False)
 
 
 # SYSTEM_PROMPT(통화 전체에 한 번만 실리는 시스템 지시문) 자체를 없앴다 — 대신 이 규칙(정보가

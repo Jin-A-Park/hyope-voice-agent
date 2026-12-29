@@ -1,4 +1,4 @@
-# hyope-ai-server
+# hyope-voice-agent
 
 독거노인 안부확인 전화를 실제로 거는 음성 AI 에이전트. xAI Grok Realtime과 Gemini Live 중 하나로
 실시간 음성 대화를 진행하며, 정해진 임상 질문(우울·불안·신체건강·인지기능·복약/식사 등)을 자연스러운
@@ -18,17 +18,19 @@ https://github.com/user-attachments/assets/74f2c9dc-7948-4661-b43b-f91b0fbcb322
 
 ```
 agent/            순수 로직 — 네트워킹 없음
-  brain.py          통화 state, 질문은행 조립, 통화 결과 파일 기록(write_call_result_outbox)
+  brain.py          통화 state, 통화 결과 파일 기록(write_call_result_outbox)
+  stages.py         스테이지 상태머신 — 질문은행 읽기, 다음 영역·질문 고르기, 질문 수 상한
   crisis.py         위기 감지, 정해진 안내 문구, 가족에게 나가는 정보 거르기(family_view)
   tools.py          7개 툴(start_call, report_crisis, check_in, check_external_api_necessity,
                      send_resource_info, update_recipient_profile, end_call)의 스키마 + 실제 구현 +
                      run_tool 디스패처
-  prompts.py        시스템 프롬프트
+  prompts.py        시스템 프롬프트와 인사말 규칙
+  privacy.py        로그에서 대화 원문 가리기
 
 integrations/      네트워킹 — 외부 API 호출
   dispatch.py        agent/tools.run_tool 앞단에서 네트워킹 필요한 툴 호출을 가로채는 허브
   geo.py             카카오 로컬 API — 주소 → 좌표 → 주변 노인복지시설 검색
-  sms.py             ClawOps Messages API — 도움처 안내 문자 발송
+  sms.py             ClawOps Messages API — 도움처 안내 문자, 통화 후 보호자 요약 문자 발송
   crisis_session.py  위기 중 모델 음성을 막고 녹음된 안내만 재생(xAI/Gemini 공용)
   worker.py          runtime/ 폴링 → 채점 → Spring POST(백그라운드 스레드, server.py가 기동)
 
@@ -69,15 +71,27 @@ runtime/           통화 중 쌓이는 내구성 큐 파일들(git-ignored) —
   보호자 문자를 보낸다. 실패한 경로만 다시 시도한다. **학대 의심은 담당자에게만** 보낸다.
 - **가족 공개:** 학대가 의심된 통화는 대화·판정 이유·요약을 모두 빼고 "통화를 마쳤습니다."만 보낸다. 그 밖의 위기 문장은
   profile의 `share_crisis_quotes`가 `true`일 때만 보낸다.
-- **기록:** `runtime/alerts/`의 `records.jsonl`(문장·답변·안내), `deliveries.jsonl`(전달 결과)
+- **기록:** `runtime/alerts/`의 `records.jsonl`(종류·안내, 말씀은 넣지 않음), `deliveries.jsonl`(전달 결과)
 
 > 안내 문구는 초안이다. 전문기관 검토 전에는 실제 어르신께 쓰지 않는다. 문구를 바꾸면
 > `python -m scripts.gen_crisis_clips`로 음성을 다시 만들고 직접 들어봐야 한다. 문구와 녹음이 다르면 서버가 시작되지 않는다.
 
+## 질문을 고르는 방식
+
+매 답변마다 모델이 `check_in`으로 판정(문제있음/부적절/문제없음/재질문)을 보내면, 다음 질문은 서버가 고른다.
+
+- **기본 순서:** 근황 → 취미 → 건강 → 기분 → 식사 → 복약 → 마무리. 불안과 인지기능은 신호가 있을 때만 묻고,
+  묻지 않았으면 `미실시`로 기록한다.
+- **새 신호:** 답변에서 다른 영역의 불편이 보이면(`discomfort_flags`) 그 영역을 먼저 묻는다.
+- **질문 수 상한:** 20개를 물으면 마무리로 가고, 24개에서는 무조건 끝낸다. 되묻기, 도움처 제안, 다시 말씀드리기도
+  센다. 건강·기분·식사·복약은 길어진 통화에서도 먼저 묻는다. 값은 `agent/stages.py`의 `QUESTION_LIMIT`,
+  `HARD_QUESTION_LIMIT`에 있다.
+- **같은 질문:** 답을 못 얻어도 최대 3번까지만 묻는다("잘 안 들려요"로 다시 말씀드리는 것은 따로 센다).
+
 ## 채점 서비스 연동
 
 `integrations/worker.py`의 `compute_assessment()`가 `ASSESS_URL`이 설정돼 있으면 별도 마이크로서비스
-(`feature/serve` 브랜치의 `serve/` — KoELECTRA 감정분류기 + 척도 기반 위험도 산출)에 위임하고,
+(`hyope-ai-server` 저장소 `feature/serve` 브랜치의 `serve/` — KoELECTRA 감정분류기 + 척도 기반 위험도 산출)에 위임하고,
 비어 있으면 자체 placeholder 점수(`risk_level: OBSERVE`)를 반환해 파이프라인이 항상 동작하게 한다.
 
 ## 실행
@@ -109,6 +123,9 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
+`tests/test_state_machine.py`는 모델 대신 무작위 판정을 넣은 가상 통화 1,000회로 질문 순서, 종료, 질문 수 상한을
+확인한다. 실패하면 `seed`가 나오며, `tests/call_simulator.py`의 `run_call(seed)`로 같은 통화를 다시 돌릴 수 있다.
+
 ## 환경 변수
 
 `.env.example` 참고. 필수: `INTERNAL_API_KEY`, `XAI_API_KEY`, `PUBLIC_BASE_URL`,
@@ -128,8 +145,7 @@ python -m pytest
 
 ## 관련 레포
 
-- `hyope-backend` — Spring 메인 서버. `/call`을 트리거하고 `/internal/call-results`,
-  `/internal/emergency-alerts`를 수신한다.
+- `hyope-backend` — Spring 메인 서버. `/call`을 트리거하고 `/internal/call-results`를 수신한다.
 - `hyope-frontend` — Flutter 앱. 보호자/사회복지사가 통화 결과·지표를 확인.
-- `feature/serve` 브랜치의 `serve/` — 별도 배포되는 감정분류 + 위험도 채점 마이크로서비스
+- `hyope-ai-server`의 `feature/serve` 브랜치 `serve/` — 별도 배포되는 감정분류 + 위험도 채점 마이크로서비스
   (`ASSESS_URL`로 연동, 무거운 torch/transformers 추론을 실시간 음성 경로에서 분리하기 위해 독립 서비스로 뺐다).
